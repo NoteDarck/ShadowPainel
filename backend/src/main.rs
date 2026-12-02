@@ -622,6 +622,44 @@ async fn e4all_scan() -> Json<Vec<LauncherCandidate>> {
     Json(scan_e4all_configs())
 }
 
+fn scan_terraria_launchers() -> Vec<LauncherCandidate> {
+    let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let mut roots = vec![
+        home.join(".steam/steam/steamapps/common/Terraria"),
+        home.join(".local/share/Steam/steamapps/common/Terraria"),
+        home.join("Library/Application Support/Steam/steamapps/common/Terraria"),
+        home.join("Library/Application Support/Terraria"),
+    ];
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(appdata.clone()).join("Terraria"));
+        roots.push(PathBuf::from(appdata).join(r"..\Local\Terraria"));
+    }
+    if let Ok(program_files) = std::env::var("PROGRAMFILES(X86)") {
+        roots.push(PathBuf::from(program_files).join("Steam/steamapps/common/Terraria"));
+    }
+    let mut out = Vec::new();
+    for root in roots {
+        for relative in terraria_native_candidates() {
+            let path = root.join(relative);
+            if path.is_file() {
+                out.push(LauncherCandidate {
+                    label: format!("Terraria ({})", terraria_platform_label()),
+                    path: path.display().to_string(),
+                    exists: true,
+                    config_exists: false,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.dedup_by(|a, b| a.path == b.path);
+    out
+}
+
+async fn terraria_scan() -> Json<Vec<LauncherCandidate>> {
+    Json(scan_terraria_launchers())
+}
+
 // ───────────────────────── Helpers de servidor ─────────────────────────
 
 fn server_port(dir: &std::path::Path) -> u16 {
@@ -3504,10 +3542,11 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         }
         i.cfg.version.clone()
     };
-    let java_path = if {
+    let is_terraria = {
         let i = app.0.lock().await;
         i.cfg.kind == "terraria"
-    } {
+    };
+    let java_path = if is_terraria {
         String::new()
     } else {
         ensure_java_for_version(&app, &version).await?
@@ -5286,7 +5325,7 @@ async fn command(
     Json(req): Json<CommandRequest>,
 ) -> Result<Json<Value>, ApiErr> {
     let cmd = req.command.trim();
-    if cmd.is_empty() || cmd.contains(['\n', '\r']) || cmd.len() > 4096 {
+    if cmd.contains(['\n', '\r']) || cmd.len() > 4096 {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "Comando inválido ou muito longo",
@@ -5302,7 +5341,11 @@ async fn command(
             "Falha ao enviar comando.",
         ));
     }
-    i.push(format!("> {cmd}"), "command");
+    if !cmd.is_empty() {
+        i.push(format!("> {cmd}"), "command");
+    } else if i.cfg.kind != "terraria" {
+        i.push("> (Enter)", "command");
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -5794,6 +5837,107 @@ fn create_world_backup_blocking(source: &Path, destination: &Path) -> Result<u64
     )?;
     zip.finish().map_err(|e| e.to_string())?;
     Ok(fs::metadata(destination).map_err(|e| e.to_string())?.len())
+}
+
+#[derive(Deserialize)]
+struct WorldImportQuery {
+    name: Option<String>,
+    filename: Option<String>,
+}
+
+async fn import_world(
+    State(app): State<AppState>,
+    axum::extract::Query(req): axum::extract::Query<WorldImportQuery>,
+    body: Bytes,
+) -> Result<Json<Vec<WorldSummary>>, ApiErr> {
+    if body.len() > 2 * 1024 * 1024 * 1024usize || !body.starts_with(b"PK\x03\x04") {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Envie um arquivo ZIP de mundo válido (até 2 GB).",
+        ));
+    }
+    let (base, offline) = {
+        let i = app.0.lock().await;
+        (expand(&i.cfg.server_dir), i.status == Status::Offline)
+    };
+    if !offline {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Pare o servidor antes de importar um mundo.",
+        ));
+    }
+    let filename = req.filename.as_deref().unwrap_or("mundo.zip");
+    let fallback = Path::new(filename)
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or("mundo");
+    let target_name = req.name.as_deref().unwrap_or(fallback).trim();
+    let target = world_path(&base, target_name)
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Nome de mundo inválido."))?;
+    if target.exists() {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Já existe um mundo com esse nome.",
+        ));
+    }
+    tokio::fs::create_dir_all(&base).await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Falha ao preparar servidor: {e}"),
+        )
+    })?;
+    let staging = base.join(format!(".shadowpainel-world-import-{}", new_trash_token()));
+    tokio::fs::create_dir_all(&staging).await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Falha ao criar área temporária: {e}"),
+        )
+    })?;
+    let zip_path = staging.join("upload.zip");
+    tokio::fs::write(&zip_path, body).await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Falha ao salvar upload: {e}"),
+        )
+    })?;
+    let extracted = extract_zip(&zip_path, &staging, Vec::new()).await;
+    let _ = tokio::fs::remove_file(&zip_path).await;
+    if let Err(e) = extracted {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(e);
+    }
+    let candidate = if staging.join("level.dat").is_file() {
+        staging.clone()
+    } else {
+        let mut dirs = tokio::fs::read_dir(&staging)
+            .await
+            .map_err(|e| err(StatusCode::BAD_GATEWAY, format!("Falha ao ler ZIP: {e}")))?;
+        let mut found = None;
+        while let Some(entry) = dirs
+            .next_entry()
+            .await
+            .map_err(|e| err(StatusCode::BAD_GATEWAY, format!("Falha ao ler ZIP: {e}")))?
+        {
+            if entry.path().is_dir() && entry.path().join("level.dat").is_file() {
+                found = Some(entry.path());
+                break;
+            }
+        }
+        found.ok_or_else(|| {
+            err(
+                StatusCode::BAD_REQUEST,
+                "O ZIP não contém level.dat na raiz ou em uma pasta de mundo.",
+            )
+        })?
+    };
+    tokio::fs::rename(&candidate, &target).await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Falha ao colocar o mundo no servidor: {e}"),
+        )
+    })?;
+    let _ = tokio::fs::remove_dir_all(&staging).await;
+    list_worlds(State(app)).await
 }
 
 async fn list_worlds_from_trash(
@@ -6312,6 +6456,8 @@ struct CreateServerRequest {
     base_loader: String,
     server_dir: String,
     memory_limit_gb: u64,
+    #[serde(default)]
+    terraria_executable: Option<String>,
 }
 
 async fn save_download(client: &reqwest::Client, url: &str, path: &Path) -> Result<(), ApiErr> {
@@ -6960,12 +7106,35 @@ async fn install_terraria(
     client: &reqwest::Client,
     dir: &Path,
     loader: &str,
+    selected_executable: Option<&str>,
 ) -> Result<(), ApiErr> {
     if loader == "terraria-tmodloader" {
-        install_terraria_tmodloader(client, dir).await
+        install_terraria_tmodloader(client, dir).await?;
     } else {
-        install_terraria_vanilla(client, dir).await
+        install_terraria_vanilla(client, dir).await?;
     }
+    if let Some(source) = selected_executable.map(str::trim).filter(|v| !v.is_empty()) {
+        let source = PathBuf::from(source);
+        if !source.is_file() {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "O executável Terraria selecionado não existe.",
+            ));
+        }
+        let name = source
+            .file_name()
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Nome de executável inválido."))?;
+        tokio::fs::copy(&source, dir.join(name))
+            .await
+            .map_err(|e| {
+                err(
+                    StatusCode::BAD_REQUEST,
+                    format!("Não foi possível copiar o executável Terraria: {e}"),
+                )
+            })?;
+        make_executable(&dir.join(name)).await;
+    }
+    Ok(())
 }
 
 async fn install_loader(
@@ -7086,7 +7255,13 @@ async fn create_server(
 
     let client = reqwest::Client::new();
     let result = if req.kind == "terraria" {
-        install_terraria(&client, &dir, req.loader.trim()).await
+        install_terraria(
+            &client,
+            &dir,
+            req.loader.trim(),
+            req.terraria_executable.as_deref(),
+        )
+        .await
     } else {
         install_loader(
             &client,
@@ -10323,6 +10498,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/worlds/restore", post(restore_world))
         .route("/api/worlds/clean-trash", post(clean_world_trash))
         .route("/api/worlds/backup", post(backup_world))
+        .route(
+            "/api/worlds/import",
+            post(import_world).layer(DefaultBodyLimit::max(2 * 1024 * 1024 * 1024usize)),
+        )
         .route("/api/worlds/scan", get(list_worlds_from_trash))
         .route("/api/server/icon", post(save_server_icon))
         .route("/api/server/open-folder", post(open_server_folder))
@@ -10335,6 +10514,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/network/diagnose", get(network_diagnose))
         .route("/api/minecraft/versions", get(minecraft_versions))
         .route("/api/server/types", get(server_types))
+        .route("/api/terraria/scan", get(terraria_scan))
         .route("/api/server/create", post(create_server))
         .route(
             "/api/server/import-jar",

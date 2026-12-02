@@ -220,6 +220,10 @@
   let iconInput:HTMLInputElement | undefined;
   let jarInput:HTMLInputElement | undefined;
   let jarImporting = false;
+  let worldImportInput:HTMLInputElement | undefined;
+  let worldImporting = false;
+  let terrariaExecutable = '';
+  const terrariaVersions = ['1.4.6.1'];
 
   let catalogSelected: Set<string> = new Set();
   let catalogSources:Record<string,string> = {};
@@ -1110,6 +1114,25 @@
     } catch(e) { fail(e, 'Não foi possível criar o backup do mundo.'); }
   }
 
+  async function importWorld(event:Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0]; input.value = '';
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.zip')) { setNotice('Escolha um arquivo .zip de mundo.'); return; }
+    worldImporting = true;
+    try {
+      const params = new URLSearchParams({ filename:file.name });
+      const response = await fetch(`/api/worlds/import?${params}`, { method:'POST', headers:{'Content-Type':'application/zip'}, body:file });
+      const text = await response.text(); let data:any = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { /* erro textual abaixo */ }
+      if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : (text || `Erro ${response.status}`));
+      worlds = data as WorldSummary[];
+      setNotice(`Mundo importado para ${server.server_dir}.`);
+      await refresh();
+    } catch(e) { fail(e, 'Não foi possível importar o mundo.', [{ label:'Escolher outro ZIP', run:()=>worldImportInput?.click() }]); }
+    finally { worldImporting = false; }
+  }
+
   async function cleanWorldTrash() {
     if (server.status !== 'offline') { setNotice('Pare o servidor antes de esvaziar a lixeira.'); return; }
     if (!window.confirm('Esvaziar a lixeira de mundos? Essa ação não pode ser desfeita.')) return;
@@ -1129,9 +1152,10 @@
         base_loader: setup.base_loader,
         server_dir: setup.server_dir,
         memory_limit_gb: setup.memory_limit_gb,
+        terraria_executable: setup.kind === 'terraria' ? (terrariaExecutable.trim() || undefined) : undefined,
       }));
       activeTab = 'overview';
-      notice = 'Servidor instalado. Aceite a EULA antes de iniciar.';
+      notice = setup.kind === 'terraria' ? 'Servidor Terraria instalado e pronto para iniciar.' : 'Servidor instalado. Aceite a EULA antes de iniciar.';
       await loadContent();
       await loadServers();
     } catch(e) {
@@ -1257,6 +1281,11 @@
 
   async function sendCommand() {
     const trimmed = command.trim();
+    if (server.kind === 'terraria' && !trimmed) {
+      try { await api('/command', json({command:''})); command = ''; await refresh(); }
+      catch(e) { fail(e, 'Console indisponível.', [{ label:'Tentar novamente', run:sendCommand }]); }
+      return;
+    }
     if(!trimmed) return;
     try {
       await api('/command', json({command:trimmed}));
@@ -1848,6 +1877,16 @@
     modpackInstalling = false;
   }
 
+  async function scanTerrariaLaunchers() {
+    scanningLaunchers = true;
+    try {
+      launcherCandidates = await api<LauncherCandidate[]>('/terraria/scan');
+      if (!terrariaExecutable && launcherCandidates[0]) terrariaExecutable = launcherCandidates[0].path;
+      if (!launcherCandidates.length) notice = 'Nenhum executável Terraria encontrado na Steam; o instalador oficial será usado.';
+    } catch(e) { fail(e, 'Falha ao procurar o executável Terraria.'); }
+    finally { scanningLaunchers = false; }
+  }
+
   function selectSetupPlatform(platform:'minecraft'|'terraria') {
     setup.kind = platform;
     setupMode = 'manual';
@@ -1855,6 +1894,7 @@
       setupVersion = '1.4.6.1';
       setup.loader = 'terraria-vanilla';
       setup.base_loader = '';
+      void scanTerrariaLaunchers();
     } else {
       setupVersion = server.version || versions[0]?.id || '';
       setup.loader = 'vanilla';
@@ -1964,9 +2004,9 @@
       <button class:active={activeTab==='manage'} on:click={()=>{activeTab='manage';loadServerFiles();}}>
         <span class="nav-icon">▤</span>Gerenciar
       </button>
-      <button class:active={activeTab==='worlds'} on:click={()=>{activeTab='worlds';loadWorlds();}}>
-        <span class="nav-icon">◇</span>Mundos
-      </button>
+      {#if server.kind !== 'terraria'}<button class:active={activeTab==='worlds'} on:click={()=>{activeTab='worlds';loadWorlds();}}>
+        <span class="nav-icon icon-world"></span>Mundos
+      </button>{/if}
       <button class:active={activeTab==='setup'} on:click={()=>openSetup(true)}>
         <span class="nav-icon">＋</span>Criar servidor
       </button>
@@ -2093,7 +2133,7 @@
               {server.status==='online'?'PRONTO PARA JOGAR':server.status==='stopping'?'ENCERRANDO…':'SERVIDOR PARADO'}
             </div>
             <h2>{server.server_name}</h2>
-            <p>Minecraft Java Edition · {server.version || 'sem versão instalada'} · {server.loader}</p>
+            <p>{server.kind === 'terraria' ? 'Terraria' : 'Minecraft Java Edition'} · {server.version || 'sem versão instalada'} · {server.loader}</p>
           </div>
           <div class="orb"><div class="orb-inner">☾</div><i></i><i></i></div>
 
@@ -2103,11 +2143,9 @@
                 {server.transferring ? 'TRANSFERINDO…' : server.installing ? 'CONFIGURANDO…' : loading ? 'AGUARDE…' : server.status==='online' ? 'PARAR SERVIDOR' : server.status==='stopping' ? 'ENCERRANDO…' : 'INICIAR SERVIDOR'} <span>→</span>
               </button>
               {#if server.status==='online'}<button class="secondary" on:click={restartServer} disabled={loading || server.installing}>REINICIAR</button>{/if}
-              {#if !server.eula_accepted}
-                <button class="secondary" on:click={acceptEula}>ACEITAR TERMOS</button>
-              {:else}
-                <span class="eula-ok">✓ EULA aceita</span>
-              {/if}
+              {#if server.kind !== 'terraria'}
+                {#if !server.eula_accepted}<button class="secondary" on:click={acceptEula}>ACEITAR TERMOS</button>{:else}<span class="eula-ok">✓ EULA aceita</span>{/if}
+              {:else}<span class="eula-ok">✓ Sem EULA do Minecraft</span>{/if}
               <button class="secondary" on:click={()=>openSetup(true)}>＋ NOVO SERVIDOR</button>
               <button class="secondary danger-outline" on:click={openDelete}>REMOVER SERVIDOR</button>
             </div>
@@ -2178,9 +2216,7 @@
                 <h3><span class="health-dot level-{server.health.level}"></span>{healthText(server.health.level)}</h3>
               </div>
               <div class="health-actions">
-                <button class="secondary" on:click={()=>ensureJava(server.version)} disabled={javaPreparing}>
-                  {javaPreparing ? 'PREPARANDO JAVA...' : 'PREPARAR JAVA'}
-                </button>
+                {#if server.kind !== 'terraria'}<button class="secondary" on:click={()=>ensureJava(server.version)} disabled={javaPreparing}>{javaPreparing ? 'PREPARANDO JAVA...' : 'PREPARAR JAVA'}</button>{/if}
                 <button class="secondary" on:click={openServerFolder}>ABRIR PASTA</button>
                 <button class="secondary" on:click={()=>{configSection='backups';activeTab='config';}}>BACKUPS</button>
               </div>
@@ -2550,7 +2586,7 @@
       <section class="settings-card">
         <div class="card-head">
           <div><h3>Mundos do servidor</h3><p>Troque, crie e organize mundos com segurança. O servidor precisa estar desligado para alterar arquivos.</p></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;"><button class="secondary" on:click={cleanWorldTrash} disabled={worldBusy || server.status !== 'offline'}>ESVAZIAR LIXEIRA</button><button class="primary" on:click={()=>{worldAction='create';worldName='';}} disabled={worldBusy}>＋ Criar mundo</button></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;"><button class="secondary" on:click={cleanWorldTrash} disabled={worldBusy || server.status !== 'offline'}>ESVAZIAR LIXEIRA</button><button class="secondary" on:click={()=>worldImportInput?.click()} disabled={worldBusy || worldImporting || server.status !== 'offline'}>{worldImporting ? 'IMPORTANDO…' : 'IMPORTAR ZIP'}</button><input bind:this={worldImportInput} type="file" accept=".zip,application/zip" hidden on:change={importWorld}/><button class="primary" on:click={()=>{worldAction='create';worldName='';}} disabled={worldBusy}>＋ Criar mundo</button></div>
         </div>
         {#if worlds.some(world => world.universe_configured)}
           <div class="inline-warning">Universe detectado. Para trocar, renomear ou excluir mundos, confira antes os nomes configurados no plugin.</div>
@@ -2580,7 +2616,7 @@
           <div class="installed-grid">
             {#each worlds.filter(world => !worldSearch.trim() || world.name.toLowerCase().includes(worldSearch.trim().toLowerCase())) as world}
               <div class="installed-card" class:selected={world.active}>
-                <div class="catalog-icon" style="width:36px;height:36px;font-size:14px;">◇</div>
+                <div class="catalog-icon world-icon" style="width:36px;height:36px;font-size:14px;" aria-hidden="true"></div>
                 <div class="installed-meta"><b>{world.name}{#if world.active}<span class="source-badge">ATIVO</span>{/if}</b><small>{formatBytes(world.size_bytes)} · {world.has_level_dat ? 'level.dat encontrado' : 'pasta encontrada'} · Dimensões: {world.dimensions?.length ? world.dimensions.join(', ') : 'nenhuma detectada'}</small></div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
                   {#if !world.active}<button class="secondary" on:click={()=>activateWorld(world.name)} disabled={worldBusy}>ATIVAR</button>{/if}
@@ -2609,7 +2645,7 @@
             {:else if serverFiles.length === 0}<div class="empty">Nenhum arquivo nesta pasta.</div>
             {:else}{#each serverFiles as entry (entry.path)}
               <button class="file-entry" class:active={selectedFile===entry.path} on:click={()=>openServerFile(entry)}>
-                <span class="file-entry-icon">{entry.directory ? '▰' : '▤'}</span><span><b>{entry.name}</b><small>{entry.directory ? 'Pasta' : formatBytes(entry.size)}</small></span><span>›</span>
+                <span class="file-entry-icon" class:folder={entry.directory} class:file={!entry.directory} aria-hidden="true"></span><span><b>{entry.name}</b><small>{entry.directory ? 'Pasta' : formatBytes(entry.size)}</small></span><span>›</span>
               </button>
             {/each}{/if}
           </div>
@@ -2630,9 +2666,9 @@
         <button class:active={configSection==='server'} on:click={()=>configSection='server'}>
           <b>Servidor</b><small>Memória, Java e pasta</small>
         </button>
-        <button class:active={configSection==='properties'} on:click={()=>configSection='properties'}>
+        {#if server.kind !== 'terraria'}<button class:active={configSection==='properties'} on:click={()=>configSection='properties'}>
           <b>Mundo e rede</b><small>server.properties</small>
-        </button>
+        </button>{/if}
         <button class:active={configSection==='e4all'} on:click={()=>configSection='e4all'}>
           <b>e4all</b><small>Link e compartilhamento</small>
         </button>
@@ -2673,9 +2709,9 @@
           </label>
           <label>Pasta do servidor<input bind:value={server.server_dir}/></label>
           <label>Memória (GB)<input type="number" min="1" max="64" bind:value={server.memory_limit_gb}/></label>
-          <label>Executável do Java (avançado)<input bind:value={server.java_path} placeholder="java"/></label>
+          {#if server.kind !== 'terraria'}<label>Executável do Java (avançado)<input bind:value={server.java_path} placeholder="java"/></label>{/if}
         </div>
-        <div class="java-check">
+        {#if server.kind !== 'terraria'}<div class="java-check">
           <span class:ok={server.java_detected}>●</span>
           <div>
             <b>{server.java_detected ? `Java ${server.java_major ?? '?'} detectado` : 'Java não detectado'}</b>
@@ -2685,7 +2721,8 @@
             {javaPreparing ? 'PREPARANDO...' : 'PREPARAR JAVA AUTOMATICAMENTE'}
           </button>
         </div>
-        <p class="field-hint">O painel baixa o Java correto do Adoptium quando necessário. Você não precisa instalar Java manualmente.</p>
+        <p class="field-hint">O painel baixa o Java correto do Adoptium quando necessário. Você não precisa instalar Java manualmente.</p>{/if}
+        {#if server.kind === 'terraria'}<p class="field-hint">Terraria usa o launcher nativo e não exige Java, EULA, server.properties ou rede do Minecraft.</p>{/if}
         <div class="button-row">
           <button class="primary" on:click={saveConfig}>SALVAR CONFIGURAÇÃO <span>→</span></button>
           <button class="secondary" on:click={openServerFolder}>ABRIR PASTA DO SERVIDOR</button>
@@ -2950,7 +2987,7 @@
       </section>
       {/if}
 
-      {#if configSection==='properties'}
+      {#if configSection==='properties' && server.kind !== 'terraria'}
       <section class="settings-card">
         <div class="card-head" style="padding-bottom: 16px;">
           <div><h3 style="display:flex; align-items:center; gap:8px;"><span style="font-size:20px; color:var(--accent);">📄</span> server.properties</h3></div>
@@ -3395,14 +3432,22 @@
           {#if setup.kind === 'terraria'}
             <div class="form-grid">
               <label>Versão do servidor Terraria
-                <input bind:value={setupVersion} placeholder="1.4.6.1" />
-                <small>A versão oficial atualmente suportada pelo instalador é baixada do endpoint da Terraria.org.</small>
+                <select bind:value={setupVersion}>
+                  {#each terrariaVersions as version}<option value={version}>{version}</option>{/each}
+                </select>
+                <small>Selecione uma versão suportada pelo instalador oficial da Terraria.org.</small>
               </label>
               <label>Tipo de servidor
                 <select bind:value={setup.loader}>
                   <option value="terraria-vanilla">Terraria vanilla (sem mods)</option>
                   <option value="terraria-tmodloader">tModLoader (com mods)</option>
                 </select>
+              </label>
+              <label>Executável Terraria (opcional)
+                <input bind:value={terrariaExecutable} placeholder="Detectado automaticamente; informe o caminho se necessário" />
+                <small>O painel procura Steam no Windows, Linux e macOS e copia o executável selecionado para a pasta do servidor.</small>
+                <button class="secondary" type="button" on:click={scanTerrariaLaunchers} disabled={scanningLaunchers}>{scanningLaunchers ? 'PROCURANDO…' : 'PROCURAR NA STEAM'}</button>
+                {#if launcherCandidates.length}<select bind:value={terrariaExecutable}><option value="">Usar download oficial</option>{#each launcherCandidates as candidate}<option value={candidate.path}>{candidate.label} — {candidate.path}</option>{/each}</select>{/if}
               </label>
             </div>
           {:else}
