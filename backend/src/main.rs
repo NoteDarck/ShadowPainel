@@ -38,7 +38,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.15";
+const APP_VERSION: &str = "0.10.16";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -995,18 +995,62 @@ fn first_dir_entry(dir: &Path, predicate: impl Fn(&str) -> bool) -> Option<Strin
     })
 }
 
+fn terraria_platform_label() -> &'static str {
+    if cfg!(windows) {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else if cfg!(target_os = "linux") {
+        "Linux"
+    } else {
+        "este sistema"
+    }
+}
+
+fn terraria_native_candidates() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["TerrariaServer.exe", "start-tModLoaderServer.bat"]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "Terraria Server.app/Contents/MacOS/TerrariaServer.bin.osx",
+            "TerrariaServer.bin.osx",
+            "start-tModLoaderServer.sh",
+        ]
+    } else if cfg!(target_os = "linux") {
+        &[
+            "TerrariaServer.bin.x86_64",
+            "start-tModLoaderServer.sh",
+            "tModLoaderServer",
+        ]
+    } else {
+        &[]
+    }
+}
+
+fn terraria_launcher_error(loader: &str) -> String {
+    let architecture = std::env::consts::ARCH;
+    if !cfg!(windows) && !cfg!(target_os = "macos") && !cfg!(target_os = "linux") {
+        return format!(
+            "Terraria {loader} não possui launcher oficial para {}.",
+            terraria_platform_label()
+        );
+    }
+    if cfg!(target_arch = "aarch64") && loader == "terraria-tmodloader" {
+        return format!(
+            "O tModLoader não oferece servidor dedicado oficial para ARM64 ({architecture}) no {}. Use uma versão x86_64/amd64.",
+            terraria_platform_label()
+        );
+    }
+    format!(
+        "O pacote Terraria {loader} não contém um launcher compatível com {} ({architecture}).",
+        terraria_platform_label()
+    )
+}
+
 fn detect_launch(dir: &Path) -> Option<Launch> {
-    for native in [
-        "TerrariaServer.exe",
-        "TerrariaServer.bin.x86_64",
-        "TerrariaServer.bin.osx",
-        "start-tModLoaderServer.bat",
-        "start-tModLoaderServer.sh",
-        "tModLoaderServer",
-        "Terraria Server.app/Contents/MacOS/TerrariaServer.bin.osx",
-    ] {
+    for native in terraria_native_candidates() {
         if dir.join(native).is_file() {
-            return Some(Launch::Native(native.into()));
+            return Some(Launch::Native((*native).into()));
         }
     }
     for jar in [
@@ -3539,9 +3583,14 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     hide_console_window(&mut cmd);
 
     let mut child = cmd.spawn().map_err(|e| {
+        let subject = if is_terraria {
+            "o servidor Terraria"
+        } else {
+            "o Java"
+        };
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Falha ao iniciar o Java: {e}"),
+            format!("Falha ao iniciar {subject} com o launcher {launch_name}: {e}"),
         )
     })?;
 
@@ -6841,7 +6890,7 @@ async fn install_terraria_vanilla(client: &reqwest::Client, dir: &Path) -> Resul
     if detect_launch(dir).is_none() {
         return Err(err(
             StatusCode::BAD_GATEWAY,
-            "O ZIP oficial não contém um servidor Terraria para este sistema.",
+            terraria_launcher_error("terraria-vanilla"),
         ));
     }
     Ok(())
@@ -6901,7 +6950,7 @@ async fn install_terraria_tmodloader(client: &reqwest::Client, dir: &Path) -> Re
     if detect_launch(dir).is_none() {
         return Err(err(
             StatusCode::BAD_GATEWAY,
-            "O release tModLoader não gerou um launcher compatível com este sistema.",
+            terraria_launcher_error("terraria-tmodloader"),
         ));
     }
     Ok(())
