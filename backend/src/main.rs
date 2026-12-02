@@ -38,7 +38,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.14";
+const APP_VERSION: &str = "0.10.15";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -137,6 +137,8 @@ impl Default for E4allConfig {
 #[serde(default)]
 struct Config {
     server_name: String,
+    #[serde(default = "default_server_kind")]
+    kind: String,
     version: String,
     loader: String,
     #[serde(default)]
@@ -154,6 +156,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_server_kind() -> String {
+    "minecraft".into()
+}
+
 impl Default for Config {
     fn default() -> Self {
         let java_path = std::env::var("JAVA_HOME")
@@ -161,6 +167,7 @@ impl Default for Config {
             .unwrap_or_else(|_| "java".into());
         Self {
             server_name: "Sobrevivência principal".into(),
+            kind: "minecraft".into(),
             version: "1.21.1".into(),
             loader: "vanilla".into(),
             base_loader: String::new(),
@@ -978,6 +985,7 @@ fn eula_accepted(dir: &Path) -> bool {
 enum Launch {
     Jar(String),
     Args(String),
+    Native(String),
 }
 
 fn first_dir_entry(dir: &Path, predicate: impl Fn(&str) -> bool) -> Option<String> {
@@ -988,6 +996,19 @@ fn first_dir_entry(dir: &Path, predicate: impl Fn(&str) -> bool) -> Option<Strin
 }
 
 fn detect_launch(dir: &Path) -> Option<Launch> {
+    for native in [
+        "TerrariaServer.exe",
+        "TerrariaServer.bin.x86_64",
+        "TerrariaServer.bin.osx",
+        "start-tModLoaderServer.bat",
+        "start-tModLoaderServer.sh",
+        "tModLoaderServer",
+        "Terraria Server.app/Contents/MacOS/TerrariaServer.bin.osx",
+    ] {
+        if dir.join(native).is_file() {
+            return Some(Launch::Native(native.into()));
+        }
+    }
     for jar in [
         "fabric-server-launch.jar",
         "quilt-server-launch.jar",
@@ -1966,6 +1987,7 @@ struct View {
     uptime_seconds: u64,
     server_name: String,
     version: String,
+    kind: String,
     loader: String,
     base_loader: String,
     server_dir: String,
@@ -2208,6 +2230,7 @@ fn view(i: &mut Inner) -> View {
         uptime_seconds,
         server_name: i.cfg.server_name.clone(),
         version: i.cfg.version.clone(),
+        kind: i.cfg.kind.clone(),
         loader: i.cfg.loader.clone(),
         base_loader: if is_hybrid_loader(&i.cfg.loader) {
             effective_base_loader(&i.cfg.loader, &i.cfg.base_loader)
@@ -2350,6 +2373,7 @@ async fn health() -> &'static str {
 struct ServerSummary {
     server_name: String,
     version: String,
+    kind: String,
     server_dir: String,
     installed: bool,
     active: bool,
@@ -2362,6 +2386,7 @@ fn summary(profile: &Config, active_dir: &str, active_status: Status) -> ServerS
     ServerSummary {
         server_name: profile.server_name.clone(),
         version: profile.version.clone(),
+        kind: profile.kind.clone(),
         server_dir: profile.server_dir.clone(),
         installed: detect_launch(&dir).is_some() || dir.join("server.properties").is_file(),
         active: profile.server_dir == active_dir,
@@ -3427,7 +3452,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
                 "Nenhum servidor instalado nesta pasta. Use o assistente de criação.",
             ));
         }
-        if !eula_accepted(&dir) {
+        if i.cfg.kind != "terraria" && !eula_accepted(&dir) {
             return Err(err(
                 StatusCode::BAD_REQUEST,
                 "Aceite a EULA antes de iniciar.",
@@ -3435,7 +3460,14 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         }
         i.cfg.version.clone()
     };
-    let java_path = ensure_java_for_version(&app, &version).await?;
+    let java_path = if {
+        let i = app.0.lock().await;
+        i.cfg.kind == "terraria"
+    } {
+        String::new()
+    } else {
+        ensure_java_for_version(&app, &version).await?
+    };
 
     let mut i = app.0.lock().await;
     if i.installing {
@@ -3457,17 +3489,37 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             "Nenhum servidor instalado nesta pasta. Use o assistente de criação.",
         )
     })?;
-    if !eula_accepted(&dir) {
+    if i.cfg.kind != "terraria" && !eula_accepted(&dir) {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "Aceite a EULA antes de iniciar.",
         ));
     }
 
-    let mut cmd = Command::new(&java_path);
-    cmd.current_dir(&dir)
-        .arg(format!("-Xmx{}G", i.cfg.memory_limit_gb))
-        .arg("-Dfile.encoding=UTF-8");
+    let mut cmd;
+    let is_terraria = i.cfg.kind == "terraria";
+    if is_terraria {
+        cmd = match launch.clone() {
+            Launch::Native(ref native) if cfg!(windows) && native.ends_with(".bat") => {
+                let mut c = Command::new("cmd");
+                c.args(["/C", native]);
+                c
+            }
+            Launch::Native(ref native) if native.ends_with(".sh") => {
+                let mut c = Command::new("sh");
+                c.arg(native);
+                c
+            }
+            Launch::Native(ref native) => Command::new(dir.join(native)),
+            _ => return Err(err(StatusCode::BAD_REQUEST, "Launcher Terraria inválido.")),
+        };
+        cmd.current_dir(&dir);
+    } else {
+        cmd = Command::new(&java_path);
+        cmd.current_dir(&dir)
+            .arg(format!("-Xmx{}G", i.cfg.memory_limit_gb))
+            .arg("-Dfile.encoding=UTF-8");
+    }
     let launch_name = match launch {
         Launch::Jar(jar) => {
             cmd.args(["-jar", &jar, "nogui"]);
@@ -3477,6 +3529,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             cmd.arg(format!("@{args}")).arg("nogui");
             args
         }
+        Launch::Native(native) => native,
     };
 
     cmd.stdin(Stdio::piped())
@@ -6202,6 +6255,8 @@ async fn minecraft_versions() -> Result<Json<Value>, ApiErr> {
 #[derive(Deserialize)]
 struct CreateServerRequest {
     server_name: String,
+    #[serde(default = "default_server_kind")]
+    kind: String,
     version: String,
     loader: String,
     #[serde(default)]
@@ -6753,6 +6808,117 @@ async fn install_mcjars(
     Ok(())
 }
 
+const TERRARIA_VANILLA_URL: &str =
+    "https://terraria.org/api/download/pc-dedicated-server/terraria-server-1461.zip";
+
+fn terraria_prefix() -> &'static str {
+    if cfg!(windows) {
+        "1461/Windows/"
+    } else if cfg!(target_os = "macos") {
+        "1461/Mac/"
+    } else {
+        "1461/Linux/"
+    }
+}
+
+async fn install_terraria_vanilla(client: &reqwest::Client, dir: &Path) -> Result<(), ApiErr> {
+    let archive = dir.join(".shadowpainel-terraria.zip");
+    save_download(client, TERRARIA_VANILLA_URL, &archive).await?;
+    let result = extract_zip(&archive, dir, vec![terraria_prefix().into()]).await;
+    let _ = tokio::fs::remove_file(&archive).await;
+    result?;
+    for name in [
+        "TerrariaServer.exe",
+        "TerrariaServer.bin.x86_64",
+        "TerrariaServer.bin.osx",
+        "Terraria Server.app/Contents/MacOS/TerrariaServer.bin.osx",
+    ] {
+        let path = dir.join(name);
+        if path.is_file() {
+            make_executable(&path).await;
+        }
+    }
+    if detect_launch(dir).is_none() {
+        return Err(err(
+            StatusCode::BAD_GATEWAY,
+            "O ZIP oficial não contém um servidor Terraria para este sistema.",
+        ));
+    }
+    Ok(())
+}
+
+async fn install_terraria_tmodloader(client: &reqwest::Client, dir: &Path) -> Result<(), ApiErr> {
+    let release: Value = client
+        .get("https://api.github.com/repos/tModLoader/tModLoader/releases/latest")
+        .header("User-Agent", format!("ShadowPainel/{APP_VERSION}"))
+        .send()
+        .await
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, format!("tModLoader: {e}")))?
+        .error_for_status()
+        .map_err(|e| {
+            err(
+                StatusCode::BAD_GATEWAY,
+                format!("Release tModLoader rejeitado: {e}"),
+            )
+        })?
+        .json()
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::BAD_GATEWAY,
+                format!("JSON tModLoader inválido: {e}"),
+            )
+        })?;
+    let url = release["assets"]
+        .as_array()
+        .and_then(|assets| {
+            assets
+                .iter()
+                .find(|a| a["name"].as_str() == Some("tModLoader.zip"))
+        })
+        .and_then(|a| a["browser_download_url"].as_str())
+        .ok_or_else(|| {
+            err(
+                StatusCode::NOT_FOUND,
+                "O release tModLoader não possui tModLoader.zip.",
+            )
+        })?;
+    let archive = dir.join(".shadowpainel-tmodloader.zip");
+    save_download(client, url, &archive).await?;
+    let result = extract_zip(&archive, dir, Vec::new()).await;
+    let _ = tokio::fs::remove_file(&archive).await;
+    result?;
+    for name in [
+        "start-tModLoaderServer.sh",
+        "tModLoaderServer",
+        "start-tModLoaderServer.bat",
+    ] {
+        let path = dir.join(name);
+        if path.is_file() {
+            make_executable(&path).await;
+        }
+    }
+    if detect_launch(dir).is_none() {
+        return Err(err(
+            StatusCode::BAD_GATEWAY,
+            "O release tModLoader não gerou um launcher compatível com este sistema.",
+        ));
+    }
+    Ok(())
+}
+
+async fn install_terraria(
+    client: &reqwest::Client,
+    dir: &Path,
+    loader: &str,
+) -> Result<(), ApiErr> {
+    if loader == "terraria-tmodloader" {
+        install_terraria_tmodloader(client, dir).await
+    } else {
+        install_terraria_vanilla(client, dir).await
+    }
+}
+
 async fn install_loader(
     client: &reqwest::Client,
     java: &str,
@@ -6796,13 +6962,29 @@ async fn create_server(
             "Nome, versão e pasta são obrigatórios.",
         ));
     }
-    if !valid_loader(&req.loader) {
+    if req.kind != "minecraft" && req.kind != "terraria" {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Plataforma de servidor não suportada.",
+        ));
+    }
+    if req.kind == "terraria"
+        && !matches!(
+            req.loader.as_str(),
+            "terraria-vanilla" | "terraria-tmodloader"
+        )
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Tipo Terraria inválido."));
+    }
+    if req.kind == "minecraft" && !valid_loader(&req.loader) {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "Tipo de servidor não suportado.",
         ));
     }
-    if !matches!(req.base_loader.trim(), "" | "fabric" | "forge" | "neoforge") {
+    if req.kind == "minecraft"
+        && !matches!(req.base_loader.trim(), "" | "fabric" | "forge" | "neoforge")
+    {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "Loader-base inválido. Use Fabric, Forge ou NeoForge.",
@@ -6837,7 +7019,11 @@ async fn create_server(
             ));
         }
     }
-    let java_path = ensure_java_for_version(&app, req.version.trim()).await?;
+    let java_path = if req.kind == "terraria" {
+        String::new()
+    } else {
+        ensure_java_for_version(&app, req.version.trim()).await?
+    };
     {
         let mut i = app.0.lock().await;
         if i.status != Status::Offline || i.installing {
@@ -6850,15 +7036,19 @@ async fn create_server(
     }
 
     let client = reqwest::Client::new();
-    let result = install_loader(
-        &client,
-        &java_path,
-        &dir,
-        req.version.trim(),
-        req.loader.trim(),
-        None,
-    )
-    .await;
+    let result = if req.kind == "terraria" {
+        install_terraria(&client, &dir, req.loader.trim()).await
+    } else {
+        install_loader(
+            &client,
+            &java_path,
+            &dir,
+            req.version.trim(),
+            req.loader.trim(),
+            None,
+        )
+        .await
+    };
 
     let mut i = app.0.lock().await;
     i.installing = false;
@@ -6869,6 +7059,7 @@ async fn create_server(
         );
     })?;
     i.cfg.server_name = req.server_name.trim().into();
+    i.cfg.kind = req.kind.trim().into();
     i.cfg.version = req.version.trim().into();
     i.cfg.loader = req.loader.trim().into();
     i.cfg.base_loader = req.base_loader.trim().to_string();

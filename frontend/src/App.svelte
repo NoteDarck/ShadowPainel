@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.10.14';
+  const APP_VERSION = '0.10.15';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -1123,6 +1123,7 @@
     try {
       server = await api<Server>('/server/create', json({
         server_name: setup.server_name,
+        kind: setup.kind === 'terraria' ? 'terraria' : 'minecraft',
         version: setupVersion,
         loader: setup.loader,
         base_loader: setup.base_loader,
@@ -1847,9 +1848,23 @@
     modpackInstalling = false;
   }
 
+  function selectSetupPlatform(platform:'minecraft'|'terraria') {
+    setup.kind = platform;
+    setupMode = 'manual';
+    if (platform === 'terraria') {
+      setupVersion = '1.4.6.1';
+      setup.loader = 'terraria-vanilla';
+      setup.base_loader = '';
+    } else {
+      setupVersion = server.version || versions[0]?.id || '';
+      setup.loader = 'vanilla';
+    }
+  }
+
   function setSetupMode(mode:'manual'|'modpack'|'bedrock') {
     setupMode = mode;
-    setup.kind = mode === 'bedrock' ? 'bedrock' : 'java';
+    if (mode === 'bedrock') setup.kind = 'minecraft';
+    else if (setup.kind !== 'terraria') setup.kind = 'minecraft';
     if (mode === 'modpack' && modpackResults.length === 0 && !modpackLoading) {
       searchModpacks();
     }
@@ -2047,7 +2062,7 @@
             {#each serverProfiles as profile}
               <button class="server-browser-card" class:active={profile.active} on:click={()=>{if (profile.status !== 'online') { switchServer(profile.server_dir); activeTab='overview'; }}} disabled={switchingServer || profile.status==='online'}>
                 <span class="server-browser-icon">{profile.kind === 'bedrock' ? '◆' : '◇'}</span>
-                <span class="server-browser-copy"><b>{profile.server_name}</b><small>{profile.kind === 'bedrock' ? 'Minecraft Bedrock' : 'Minecraft Java'} · {profile.version || 'versão não definida'}</small><small class="server-path">{profile.server_dir}</small></span>
+                <span class="server-browser-copy"><b>{profile.server_name}</b><small>{profile.kind === 'terraria' ? 'Terraria' : profile.kind === 'bedrock' ? 'Minecraft Bedrock' : 'Minecraft Java'} · {profile.version || 'versão não definida'}</small><small class="server-path">{profile.server_dir}</small></span>
                 <span class="server-browser-status"><em class:online={profile.status==='online'}>{profile.status==='online' ? 'ONLINE' : profile.active ? 'SELECIONADO' : 'OFFLINE'}</em>{#if profile.active}<small>Servidor atual</small>{/if}</span>
                 <span class="server-browser-arrow">›</span>
               </button>
@@ -3308,15 +3323,28 @@
           <span class="mod-badge">ASSISTENTE</span>
         </div>
 
+        <div class="setup-platforms" style="display:flex;gap:10px;margin:18px 0;">
+          <button class:active={setup.kind !== 'terraria'} class="secondary" on:click={() => selectSetupPlatform('minecraft')}>
+            ◇ Minecraft
+            <small>Java, mods, plugins e modpacks</small>
+          </button>
+          <button class:active={setup.kind === 'terraria'} class="secondary" on:click={() => selectSetupPlatform('terraria')}>
+            ◈ Terraria
+            <small>Servidor oficial ou com tModLoader</small>
+          </button>
+        </div>
+
         <div class="setup-modes">
           <button class:active={setupMode==='manual'} on:click={()=>setSetupMode('manual')}>
             <b>Instalação manual</b>
             <small>Escolha versão, loader e pasta</small>
           </button>
+          {#if setup.kind !== 'terraria'}
           <button class:active={setupMode==='modpack'} on:click={()=>setSetupMode('modpack')}>
             <b>Modpack</b>
             <small>Mods, configurações e loader de uma vez</small>
           </button>
+          {/if}
         </div>
 
         <div class="setup-steps">
@@ -3340,13 +3368,13 @@
             <input type="number" min="1" max="64" bind:value={setup.memory_limit_gb}/>
           </label>
         </div>
-
         {#if setupPathConflict}
           <div class="inline-warning setup-path-warning">
             Esta pasta já pertence ao servidor ativo. Escolha outra pasta para criar uma nova instalação sem sobrescrever a atual.
           </div>
         {/if}
 
+        {#if setup.kind !== 'terraria'}
         <div class="setup-java-note">
           <div>
             <b>Java {setupJavaMajor} será preparado automaticamente</b>
@@ -3356,30 +3384,51 @@
             {javaPreparing ? 'PREPARANDO...' : 'PREPARAR AGORA'}
           </button>
         </div>
+        {:else}
+          <div class="setup-note terraria-note">
+            <b>Arquivos oficiais e execução nativa</b>
+            <span>O painel baixa o servidor diretamente da Terraria.org. Para mods, baixa o release oficial do tModLoader no GitHub. Terraria não precisa de Java nem de EULA do Minecraft.</span>
+          </div>
+        {/if}
 
         {#if setupMode === 'manual'}
-          <div class="form-grid">
-            <label>
-              Versão do Minecraft
-              <select bind:value={setupVersion}>
-                {#each versions as version}
-                  <option value={version.id}>{version.id}</option>
-                {/each}
-              </select>
-            </label>
-            <label>
-              Tipo / modloader
-              <select bind:value={setup.loader} on:change={() => { if (setup.loader === 'magma') setup.base_loader = 'neoforge'; else if (['arclight','mohist'].includes(setup.loader)) setup.base_loader = 'forge'; }}>
-                {#each serverTypes as type}
-                  <option value={type.id}>{type.name} — {type.description}</option>
-                {/each}
-              </select>
-            </label>
-          </div>
+          {#if setup.kind === 'terraria'}
+            <div class="form-grid">
+              <label>Versão do servidor Terraria
+                <input bind:value={setupVersion} placeholder="1.4.6.1" />
+                <small>A versão oficial atualmente suportada pelo instalador é baixada do endpoint da Terraria.org.</small>
+              </label>
+              <label>Tipo de servidor
+                <select bind:value={setup.loader}>
+                  <option value="terraria-vanilla">Terraria vanilla (sem mods)</option>
+                  <option value="terraria-tmodloader">tModLoader (com mods)</option>
+                </select>
+              </label>
+            </div>
+          {:else}
+            <div class="form-grid">
+              <label>
+                Versão do Minecraft
+                <select bind:value={setupVersion}>
+                  {#each versions as version}
+                    <option value={version.id}>{version.id}</option>
+                  {/each}
+                </select>
+              </label>
+              <label>
+                Tipo / modloader
+                <select bind:value={setup.loader} on:change={() => { if (setup.loader === 'magma') setup.base_loader = 'neoforge'; else if (['arclight','mohist'].includes(setup.loader)) setup.base_loader = 'forge'; }}>
+                  {#each serverTypes as type}
+                    <option value={type.id}>{type.name} — {type.description}</option>
+                  {/each}
+                </select>
+              </label>
+            </div>
+          {/if}
 
           <div class="setup-note">
-            <b>Depois da instalação</b>
-            <span>{setup.loader === 'forge' ? 'Para o Forge, o painel escolhe automaticamente a versão recomendada para o Minecraft selecionado. ' : ''}Você poderá administrar mods, plugins e datapacks na área de conteúdo, escolhendo entre Modrinth e CurseForge.</span>
+            <b>{setup.kind === 'terraria' ? 'Depois da instalação' : 'Depois da instalação'}</b>
+            <span>{setup.kind === 'terraria' ? 'O console do Terraria será controlado pelo ShadowPainel. No modo tModLoader, coloque os arquivos .tmod na pasta Mods do servidor.' : (setup.loader === 'forge' ? 'Para o Forge, o painel escolhe automaticamente a versão recomendada para o Minecraft selecionado. ' : '') + 'Você poderá administrar mods, plugins e datapacks na área de conteúdo, escolhendo entre Modrinth e CurseForge.'}</span>
           </div>
 
           <div class="setup-import">

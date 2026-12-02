@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://img.shields.io/badge/version-0.10.14-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
+<img src="https://img.shields.io/badge/version-0.10.15-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
 <img src="https://img.shields.io/badge/Rust-1.80+-dea584?style=flat-square&logo=rust&logoColor=080a10&labelColor=080a10" alt="Rust"/>
 <img src="https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=080a10&labelColor=080a10" alt="Svelte"/>
 <img src="https://img.shields.io/badge/Axum-0.8-8d5dff?style=flat-square&labelColor=080a10" alt="Axum"/>
@@ -146,3 +146,11 @@ cargo build --release
 
 # 4. Executar
 ./target/release/shadowpainel-desktop
+
+## Servidores Terraria
+
+A partir da versão 0.10.15, o assistente de criação também oferece servidores Terraria dedicados. Escolha **Terraria vanilla** para baixar o pacote oficial para Windows, Linux ou macOS, ou **tModLoader** para baixar o `tModLoader.zip` do release oficial no GitHub.
+
+O pacote vanilla é obtido de [terraria.org](https://terraria.org/api/download/pc-dedicated-server/terraria-server-1461.zip), seguindo as instruções da [página oficial de servidores da Terraria Wiki](https://terraria.wiki.gg/wiki/Server). O modo com mods usa o [repositório oficial do tModLoader](https://github.com/tModLoader/tModLoader/releases) e o asset `tModLoader.zip` do release mais recente. O painel inicia e encerra os launchers nativos pelo console próprio; não é necessário instalar Java para Terraria.
+
+No tModLoader, coloque os arquivos `.tmod` na pasta `Mods` do servidor e configure `Mods/enabled.json` conforme a documentação do projeto. A arquitetura ARM não é suportada pelo servidor dedicado tModLoader oficial no momento.
