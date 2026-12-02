@@ -6400,6 +6400,65 @@ struct MinecraftVersion {
     release_time: String,
 }
 
+#[derive(Serialize, Clone)]
+struct TerrariaVersion {
+    id: &'static str,
+    code: &'static str,
+    kind: &'static str,
+}
+
+fn terraria_versions() -> Vec<TerrariaVersion> {
+    [
+        ("1.4.6.1", "1461"),
+        ("1.4.6", "146"),
+        ("1.4.5.8", "1458"),
+        ("1.4.5.7", "1457"),
+        ("1.4.5.6", "1456"),
+        ("1.4.5.5", "1455"),
+        ("1.4.5.4", "1454"),
+        ("1.4.5.3", "1453"),
+        ("1.4.5.2", "1452"),
+        ("1.4.5.1", "1451"),
+        ("1.4.5.0", "1450"),
+        ("1.4.4.9", "1449"),
+        ("1.4.4.8.1", "14481"),
+        ("1.4.4.8", "1448"),
+        ("1.4.4.7", "1447"),
+        ("1.4.4.6", "1446"),
+        ("1.4.4.5", "1445"),
+        ("1.4.4.4", "1444"),
+        ("1.4.4.3", "1443"),
+        ("1.4.4.2", "1442"),
+        ("1.4.4.1", "1441"),
+        ("1.4.4", "144"),
+        ("1.4.3.6", "1436"),
+        ("1.4.3.5", "1435"),
+        ("1.4.3.4", "1434"),
+        ("1.4.3.3", "1433"),
+        ("1.4.3.2", "1432"),
+        ("1.4.3.1", "1431"),
+        ("1.4.3", "143"),
+        ("1.4.2.3", "1423"),
+        ("1.1.2", "112"),
+        ("1.0.6.1", "1061"),
+    ]
+    .into_iter()
+    .map(|(id, code)| TerrariaVersion {
+        id,
+        code,
+        kind: if id.starts_with("1.4") {
+            "release"
+        } else {
+            "legacy"
+        },
+    })
+    .collect()
+}
+
+async fn terraria_versions_endpoint() -> Json<Vec<TerrariaVersion>> {
+    Json(terraria_versions())
+}
+
 async fn minecraft_versions() -> Result<Json<Value>, ApiErr> {
     let client = reqwest::Client::new();
     let manifest: Value = client
@@ -7003,23 +7062,30 @@ async fn install_mcjars(
     Ok(())
 }
 
-const TERRARIA_VANILLA_URL: &str =
-    "https://terraria.org/api/download/pc-dedicated-server/terraria-server-1461.zip";
-
-fn terraria_prefix() -> &'static str {
-    if cfg!(windows) {
-        "1461/Windows/"
-    } else if cfg!(target_os = "macos") {
-        "1461/Mac/"
-    } else {
-        "1461/Linux/"
-    }
+fn terraria_download_url(code: &str) -> String {
+    format!("https://terraria.org/api/download/pc-dedicated-server/terraria-server-{code}.zip")
 }
 
-async fn install_terraria_vanilla(client: &reqwest::Client, dir: &Path) -> Result<(), ApiErr> {
+fn terraria_prefix(code: &str) -> String {
+    let platform = if cfg!(windows) {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "Mac"
+    } else {
+        "Linux"
+    };
+    format!("{code}/{platform}/")
+}
+
+async fn install_terraria_vanilla(
+    client: &reqwest::Client,
+    dir: &Path,
+    version_code: &str,
+) -> Result<(), ApiErr> {
     let archive = dir.join(".shadowpainel-terraria.zip");
-    save_download(client, TERRARIA_VANILLA_URL, &archive).await?;
-    let result = extract_zip(&archive, dir, vec![terraria_prefix().into()]).await;
+    let url = terraria_download_url(version_code);
+    save_download(client, &url, &archive).await?;
+    let result = extract_zip(&archive, dir, vec![terraria_prefix(version_code)]).await;
     let _ = tokio::fs::remove_file(&archive).await;
     result?;
     for name in [
@@ -7102,16 +7168,97 @@ async fn install_terraria_tmodloader(client: &reqwest::Client, dir: &Path) -> Re
     Ok(())
 }
 
+fn terraria_version_code(version: &str) -> Option<&'static str> {
+    terraria_versions()
+        .into_iter()
+        .find(|item| item.id == version.trim())
+        .map(|item| item.code)
+}
+
+fn copy_tree_blocking(source: &Path, destination: &Path) -> Result<(), String> {
+    fs::create_dir_all(destination).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let from = entry.path();
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy().to_lowercase();
+        if from.is_dir()
+            && [
+                "worlds",
+                "players",
+                "logs",
+                "backups",
+                "config",
+                "mods",
+                "modsources",
+            ]
+            .iter()
+            .any(|skip| name_text == *skip)
+        {
+            continue;
+        }
+        let to = destination.join(&name);
+        if from.is_dir() {
+            copy_tree_blocking(&from, &to)?;
+        } else if from.is_file() {
+            fs::copy(&from, &to).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+async fn copy_terraria_install(source: &Path, destination: &Path) -> Result<(), ApiErr> {
+    let root = source
+        .ancestors()
+        .find(|path| {
+            path.extension()
+                .and_then(|v| v.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        })
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| source.parent().unwrap_or(source).to_path_buf());
+    let target = if root
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        destination.join(root.file_name().unwrap_or_default())
+    } else {
+        destination.to_path_buf()
+    };
+    tokio::task::spawn_blocking(move || copy_tree_blocking(&root, &target))
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Falha ao copiar arquivos Terraria: {e}"),
+            )
+        })?
+        .map_err(|e| {
+            err(
+                StatusCode::BAD_REQUEST,
+                format!("Falha ao copiar arquivos Terraria: {e}"),
+            )
+        })
+}
+
 async fn install_terraria(
     client: &reqwest::Client,
     dir: &Path,
     loader: &str,
+    version: &str,
     selected_executable: Option<&str>,
 ) -> Result<(), ApiErr> {
+    let version_code = terraria_version_code(version).ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "Versão Terraria não disponível no catálogo oficial.",
+        )
+    })?;
     if loader == "terraria-tmodloader" {
         install_terraria_tmodloader(client, dir).await?;
     } else {
-        install_terraria_vanilla(client, dir).await?;
+        install_terraria_vanilla(client, dir, version_code).await?;
     }
     if let Some(source) = selected_executable.map(str::trim).filter(|v| !v.is_empty()) {
         let source = PathBuf::from(source);
@@ -7121,18 +7268,13 @@ async fn install_terraria(
                 "O executável Terraria selecionado não existe.",
             ));
         }
-        let name = source
-            .file_name()
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Nome de executável inválido."))?;
-        tokio::fs::copy(&source, dir.join(name))
-            .await
-            .map_err(|e| {
-                err(
-                    StatusCode::BAD_REQUEST,
-                    format!("Não foi possível copiar o executável Terraria: {e}"),
-                )
-            })?;
-        make_executable(&dir.join(name)).await;
+        copy_terraria_install(&source, dir).await?;
+        for candidate in terraria_native_candidates() {
+            let path = dir.join(candidate);
+            if path.is_file() {
+                make_executable(&path).await;
+            }
+        }
     }
     Ok(())
 }
@@ -7259,6 +7401,7 @@ async fn create_server(
             &client,
             &dir,
             req.loader.trim(),
+            req.version.trim(),
             req.terraria_executable.as_deref(),
         )
         .await
@@ -10513,6 +10656,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/java/ensure", post(java_ensure))
         .route("/api/network/diagnose", get(network_diagnose))
         .route("/api/minecraft/versions", get(minecraft_versions))
+        .route("/api/terraria/versions", get(terraria_versions_endpoint))
         .route("/api/server/types", get(server_types))
         .route("/api/terraria/scan", get(terraria_scan))
         .route("/api/server/create", post(create_server))
@@ -10591,10 +10735,11 @@ mod tests {
     use std::io::Write as _;
 
     use super::{
-        create_server_export_blocking, extract_e4all_link, extract_server_export_blocking,
-        infer_loader, java_major_for_version, looks_like_jar, new_trash_token, offline_uuid,
-        parse_java_major, qr_svg, read_server_export_manifest_blocking, update_checksum_from_sums,
-        version_parts, ServerExportManifest,
+        copy_tree_blocking, create_server_export_blocking, extract_e4all_link,
+        extract_server_export_blocking, infer_loader, java_major_for_version, looks_like_jar,
+        new_trash_token, offline_uuid, parse_java_major, qr_svg,
+        read_server_export_manifest_blocking, terraria_download_url, terraria_prefix,
+        terraria_version_code, update_checksum_from_sums, version_parts, ServerExportManifest,
     };
 
     #[test]
@@ -10753,6 +10898,45 @@ mod tests {
         assert_eq!(count, 0);
         assert!(!root.join("escape.txt").exists());
         assert!(!destination.join("escape.txt").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn terraria_versions_build_official_download_paths() {
+        assert_eq!(terraria_version_code("1.4.6.1"), Some("1461"));
+        assert!(terraria_version_code("9.9.9").is_none());
+        assert_eq!(
+            terraria_download_url("1461"),
+            "https://terraria.org/api/download/pc-dedicated-server/terraria-server-1461.zip"
+        );
+        let prefix = terraria_prefix("1461");
+        assert!(prefix.starts_with("1461/"));
+        assert!(
+            prefix.ends_with("/Linux/")
+                || prefix.ends_with("/Windows/")
+                || prefix.ends_with("/Mac/")
+        );
+    }
+
+    #[test]
+    fn copies_terraria_runtime_without_moving_source_or_user_data() {
+        let root = std::env::temp_dir().join(format!(
+            "shadowpainel-terraria-copy-test-{}",
+            new_trash_token()
+        ));
+        let source = root.join("Steam/Terraria");
+        let destination = root.join("server");
+        std::fs::create_dir_all(source.join("Worlds")).unwrap();
+        std::fs::create_dir_all(source.join("Libraries/Nested")).unwrap();
+        std::fs::write(source.join("TerrariaServer.bin.x86_64"), b"launcher").unwrap();
+        std::fs::write(source.join("Libraries/Nested/runtime.dll"), b"runtime").unwrap();
+        std::fs::write(source.join("Worlds/private.wld"), b"world").unwrap();
+        copy_tree_blocking(&source, &destination).unwrap();
+        assert!(source.join("TerrariaServer.bin.x86_64").is_file());
+        assert!(source.join("Libraries/Nested/runtime.dll").is_file());
+        assert!(destination.join("TerrariaServer.bin.x86_64").is_file());
+        assert!(destination.join("Libraries/Nested/runtime.dll").is_file());
+        assert!(!destination.join("Worlds").exists());
         let _ = std::fs::remove_dir_all(root);
     }
 

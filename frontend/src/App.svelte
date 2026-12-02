@@ -6,6 +6,7 @@
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
   type Version = { id:string; kind:string; release_time:string };
+  type TerrariaVersion = { id:string; code:string; kind:string };
   type ServerTypeOption = { id:string; name:string; description:string; icon_url:string };
   type ContentItem = {
     filename:string; size:number; kind:string; title?:string;
@@ -223,7 +224,7 @@
   let worldImportInput:HTMLInputElement | undefined;
   let worldImporting = false;
   let terrariaExecutable = '';
-  const terrariaVersions = ['1.4.6.1'];
+  let terrariaVersions:TerrariaVersion[] = [];
 
   let catalogSelected: Set<string> = new Set();
   let catalogSources:Record<string,string> = {};
@@ -1877,6 +1878,12 @@
     modpackInstalling = false;
   }
 
+  async function loadTerrariaVersions() {
+    try { terrariaVersions = await api<TerrariaVersion[]>('/terraria/versions');
+      if (setup.kind === 'terraria' && (!setupVersion || setupVersion === '1.4.6.1')) setupVersion = terrariaVersions[0]?.id || setupVersion; }
+    catch(e) { fail(e, 'Não foi possível carregar as versões Terraria.'); }
+  }
+
   async function scanTerrariaLaunchers() {
     scanningLaunchers = true;
     try {
@@ -1891,7 +1898,8 @@
     setup.kind = platform;
     setupMode = 'manual';
     if (platform === 'terraria') {
-      setupVersion = '1.4.6.1';
+      if (!terrariaVersions.length) void loadTerrariaVersions();
+      setupVersion = terrariaVersions[0]?.id || '1.4.6.1';
       setup.loader = 'terraria-vanilla';
       setup.base_loader = '';
       void scanTerrariaLaunchers();
@@ -3433,7 +3441,7 @@
             <div class="form-grid">
               <label>Versão do servidor Terraria
                 <select bind:value={setupVersion}>
-                  {#each terrariaVersions as version}<option value={version}>{version}</option>{/each}
+                  {#each terrariaVersions as version}<option value={version.id}>{version.id}</option>{/each}
                 </select>
                 <small>Selecione uma versão suportada pelo instalador oficial da Terraria.org.</small>
               </label>
