@@ -38,7 +38,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.20";
+const APP_VERSION: &str = "0.10.21";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -2001,9 +2001,12 @@ struct LogLine {
 
 struct ParallelProcess {
     status: Status,
+    pid: Option<u32>,
     stdin: Option<ChildStdin>,
     kill_tx: Option<oneshot::Sender<()>>,
     players: u32,
+    started: Option<DateTime<Utc>>,
+    e4all_link: Option<String>,
 }
 
 struct Inner {
@@ -2795,26 +2798,47 @@ fn log_kind(line: &str) -> &'static str {
     }
 }
 
-async fn pump<R: AsyncRead + Unpin>(app: AppState, reader: R) {
+async fn pump<R: AsyncRead + Unpin>(app: AppState, server_dir: String, reader: R) {
     let mut lines = BufReader::new(reader).lines();
     while let Ok(Some(raw_line)) = lines.next_line().await {
         let line = strip_ansi(&raw_line);
         let mut i = app.0.lock().await;
-        if line.contains(" joined the game") {
-            i.players += 1;
-        } else if line.contains(" left the game") {
-            i.players = i.players.saturating_sub(1);
+        if i.cfg.server_dir == server_dir {
+            if line.contains(" joined the game") {
+                i.players += 1;
+            } else if line.contains(" left the game") {
+                i.players = i.players.saturating_sub(1);
+            }
+            if let Some(link) = extract_e4all_link(&line) {
+                i.e4all_link = Some(link);
+            } else if line.contains("e4all: relay session stopped") {
+                i.e4all_link = None;
+            }
+            i.push(line.clone(), log_kind(&line));
+        } else {
+            if let Some(process) = i.parallel.get_mut(&server_dir) {
+                if line.contains(" joined the game") {
+                    process.players += 1;
+                } else if line.contains(" left the game") {
+                    process.players = process.players.saturating_sub(1);
+                }
+                if let Some(link) = extract_e4all_link(&line) {
+                    process.e4all_link = Some(link);
+                } else if line.contains("e4all: relay session stopped") {
+                    process.e4all_link = None;
+                }
+            }
+            push_parallel_log(&mut i, &server_dir, line);
         }
-        if let Some(link) = extract_e4all_link(&line) {
-            i.e4all_link = Some(link);
-        } else if line.contains("e4all: relay session stopped") {
-            i.e4all_link = None;
-        }
-        i.push(line.clone(), log_kind(&line));
     }
 }
 
-async fn wait_child(app: AppState, mut child: Child, kill_rx: oneshot::Receiver<()>) {
+async fn wait_child(
+    app: AppState,
+    server_dir: String,
+    mut child: Child,
+    kill_rx: oneshot::Receiver<()>,
+) {
     let result = tokio::select! {
         r = child.wait() => r,
         k = kill_rx => {
@@ -2825,16 +2849,22 @@ async fn wait_child(app: AppState, mut child: Child, kill_rx: oneshot::Receiver<
         }
     };
     let mut i = app.0.lock().await;
-    i.status = Status::Offline;
-    i.pid = None;
-    i.stdin = None;
-    i.kill_tx = None;
-    i.players = 0;
-    i.started = None;
-    i.e4all_link = None;
-    match result {
-        Ok(code) => i.push(format!("Servidor encerrado ({code})."), "warning"),
-        Err(e) => i.push(format!("Erro ao aguardar o processo: {e}"), "error"),
+    let message = match result {
+        Ok(code) => format!("Servidor encerrado ({code})."),
+        Err(e) => format!("Erro ao aguardar o processo: {e}"),
+    };
+    if i.cfg.server_dir == server_dir {
+        i.status = Status::Offline;
+        i.pid = None;
+        i.stdin = None;
+        i.kill_tx = None;
+        i.players = 0;
+        i.started = None;
+        i.e4all_link = None;
+        i.push(message, "warning");
+    } else {
+        i.parallel.remove(&server_dir);
+        push_parallel_log(&mut i, &server_dir, message);
     }
 }
 
@@ -2922,10 +2952,10 @@ async fn switch_server(
 ) -> ApiResult {
     let selected = {
         let i = app.0.lock().await;
-        if i.status != Status::Offline || i.installing {
+        if i.installing {
             return Err(err(
                 StatusCode::CONFLICT,
-                "Pare o servidor atual e aguarde instalações antes de trocar de servidor.",
+                "Aguarde a instalação terminar antes de trocar de servidor.",
             ));
         }
         i.profiles
@@ -2945,23 +2975,48 @@ async fn switch_server(
     let java_major = detect_java_major(&selected.java_path).await;
     let java_detected = java_major.is_some();
     let mut i = app.0.lock().await;
-    if i.status != Status::Offline || i.installing {
+    if i.installing {
         return Err(err(
             StatusCode::CONFLICT,
-            "Pare o servidor atual e aguarde instalações antes de trocar de servidor.",
+            "Aguarde a instalação terminar antes de trocar de servidor.",
         ));
     }
+    let previous_dir = i.cfg.server_dir.clone();
     i.save_active_console();
+    if i.status != Status::Offline {
+        let previous = ParallelProcess {
+            status: i.status,
+            pid: i.pid,
+            stdin: i.stdin.take(),
+            kill_tx: i.kill_tx.take(),
+            players: i.players,
+            started: i.started,
+            e4all_link: i.e4all_link.take(),
+        };
+        i.parallel.insert(previous_dir, previous);
+    }
     i.cfg = selected;
     i.java_detected = java_detected;
     i.java_major = java_major;
     let selected_dir = i.cfg.server_dir.clone();
     i.restore_console(&selected_dir);
-    i.players = 0;
-    i.started = None;
-    i.pid = None;
-    i.stdin = None;
-    i.kill_tx = None;
+    if let Some(process) = i.parallel.remove(&selected_dir) {
+        i.status = process.status;
+        i.pid = process.pid;
+        i.stdin = process.stdin;
+        i.kill_tx = process.kill_tx;
+        i.players = process.players;
+        i.started = process.started;
+        i.e4all_link = process.e4all_link;
+    } else {
+        i.status = Status::Offline;
+        i.players = 0;
+        i.started = None;
+        i.pid = None;
+        i.stdin = None;
+        i.kill_tx = None;
+        i.e4all_link = None;
+    }
     let active_name = i.cfg.server_name.clone();
     i.push(format!("Servidor ativo: {active_name}"), "success");
     i.persist().await.map_err(|e| {
@@ -4109,9 +4164,12 @@ async fn start_parallel(
             target.clone(),
             ParallelProcess {
                 status: Status::Online,
+                pid: child.id(),
                 stdin,
                 kill_tx: Some(tx),
                 players: 0,
+                started: Some(Utc::now()),
+                e4all_link: None,
             },
         );
         push_parallel_log(
@@ -4290,6 +4348,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         .kill_on_drop(true);
     hide_console_window(&mut cmd);
 
+    let target = i.cfg.server_dir.clone();
     let mut child = cmd.spawn().map_err(|e| {
         let subject = if is_terraria {
             "o servidor Terraria"
@@ -4305,10 +4364,10 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     i.pid = child.id();
     i.stdin = child.stdin.take();
     if let Some(o) = child.stdout.take() {
-        tokio::spawn(pump(app.clone(), o));
+        tokio::spawn(pump(app.clone(), target.clone(), o));
     }
     if let Some(e) = child.stderr.take() {
-        tokio::spawn(pump(app.clone(), e));
+        tokio::spawn(pump(app.clone(), target.clone(), e));
     }
     let (tx, rx) = oneshot::channel();
     i.kill_tx = Some(tx);
@@ -4317,7 +4376,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     i.players = 0;
     i.e4all_link = None;
     i.push(format!("Iniciando servidor com {launch_name}"), "success");
-    tokio::spawn(wait_child(app.clone(), child, rx));
+    tokio::spawn(wait_child(app.clone(), target, child, rx));
     Ok(Json(view(&mut i)))
 }
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.10.20';
+  const APP_VERSION = '0.10.21';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -2219,6 +2219,7 @@
                   {#if profile.active}
                     <button class="secondary" on:click={()=>activeTab='overview'}>ABRIR</button>
                   {:else if profile.status==='online'}
+                    <button class="secondary" on:click={()=>{switchServer(profile.server_dir); activeTab='overview';}} disabled={switchingServer}>ABRIR</button>
                     <button class="secondary" on:click={()=>stopParallelServer(profile.server_dir)}>PARAR</button>
                   {:else if profile.status==='stopping'}
                     <button class="secondary" disabled>PARANDO…</button>
