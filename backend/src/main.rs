@@ -38,7 +38,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.17";
+const APP_VERSION: &str = "0.10.19";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -7391,19 +7391,40 @@ async fn install_terraria(
         } else {
             steam_game_dir("105600", &["Terraria", "terraria"])
         }
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Não encontrei esta instalação na Steam."))?;
+        .ok_or_else(|| {
+            err(
+                StatusCode::NOT_FOUND,
+                "Não encontrei esta instalação na Steam.",
+            )
+        })?;
         let target = dir.to_path_buf();
         tokio::task::spawn_blocking(move || copy_directory_contents(&source, &target))
             .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("Cópia Steam interrompida: {e}")))?
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("Falha ao copiar arquivos da Steam: {e}")))?;
+            .map_err(|e| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Cópia Steam interrompida: {e}"),
+                )
+            })?
+            .map_err(|e| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Falha ao copiar arquivos da Steam: {e}"),
+                )
+            })?;
         if detect_launch(dir).is_none() {
-            return Err(err(StatusCode::BAD_GATEWAY, terraria_launcher_error(loader)));
+            return Err(err(
+                StatusCode::BAD_GATEWAY,
+                terraria_launcher_error(loader),
+            ));
         }
         return Ok(());
     }
     let version_code = terraria_version_code(version).ok_or_else(|| {
-        err(StatusCode::BAD_REQUEST, "Versão Terraria não disponível no catálogo oficial.")
+        err(
+            StatusCode::BAD_REQUEST,
+            "Versão Terraria não disponível no catálogo oficial.",
+        )
     })?;
     if loader == "terraria-tmodloader" {
         install_terraria_tmodloader(client, dir).await?;
