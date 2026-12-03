@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.10.16';
+  const APP_VERSION = '0.10.17';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -94,6 +94,12 @@
   type WorldSummary = { name:string; path:string; active:boolean; size_bytes:number; has_level_dat:boolean; universe_configured:boolean; dimensions:string[] };
   type ServerFileEntry = { name:string; path:string; directory:boolean; size:number; modified?:string };
   type ContentUpdate = { key:string; project_id:string; kind:string; filename:string; title?:string; source:'modrinth'|'curseforge'; current_version:string; latest_version:string; version_id:string; dependency?:boolean };
+  type TerrariaSteamInfo = {
+    terraria_installed:boolean; tmodloader_installed:boolean;
+    terraria_path:string|null; tmodloader_path:string|null;
+    terraria_version:string|null; tmodloader_version:string|null;
+    workshop_url:string;
+  };
 
   type MetricPoint = { time:string; cpu:number; memory:number; players:number };
 
@@ -175,6 +181,11 @@
   let setupVersion = '';
   let setupJavaMajor = 21;
   let setupError = '';
+  let terrariaSteam:TerrariaSteamInfo|null = null;
+  let terrariaSteamLoading = false;
+  let useSteamTerraria = false;
+  let contentUploadInput:HTMLInputElement | undefined;
+  let contentUploading = false;
   let configSection:'server'|'properties'|'files'|'e4all'|'integrations'|'backups'|'transfer'|'monitoring'|'updates' = 'server';
 
   let loading = false;
@@ -911,6 +922,46 @@
         setup.server_name = `${server.server_name} 2`;
       }
     }
+    if (setup.kind === 'terraria') detectTerrariaSteam();
+  }
+
+  async function detectTerrariaSteam() {
+    if (terrariaSteamLoading) return;
+    terrariaSteamLoading = true;
+    try {
+      terrariaSteam = await api<TerrariaSteamInfo>('/terraria/steam');
+      useSteamTerraria = Boolean(terrariaSteam.terraria_installed);
+      if (terrariaSteam.terraria_version && setup.kind === 'terraria' && setupVersion === '1.4.6.1') {
+        setupVersion = terrariaSteam.terraria_version;
+      }
+    } catch {
+      terrariaSteam = null;
+    } finally {
+      terrariaSteamLoading = false;
+    }
+  }
+
+  function openTerrariaWorkshop() {
+    const webUrl = terrariaSteam?.workshop_url || 'https://steamcommunity.com/app/1281930/workshop/';
+    window.location.href = `steam://openurl/${webUrl}`;
+  }
+
+  async function uploadTerrariaMod(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    contentUploading = true;
+    try {
+      const params = new URLSearchParams({kind:'mods', filename:file.name});
+      await api(`/content/upload?${params}`, {method:'POST', body:file});
+      setNotice(`Mod ${file.name} adicionado à pasta Mods. Ative-o no tModLoader.`);
+      await loadContent();
+    } catch(e) {
+      fail(e, 'Não foi possível adicionar o mod Terraria.');
+    } finally {
+      contentUploading = false;
+      input.value = '';
+    }
   }
 
   async function refresh() {
@@ -1154,6 +1205,7 @@
         server_dir: setup.server_dir,
         memory_limit_gb: setup.memory_limit_gb,
         terraria_executable: setup.kind === 'terraria' ? (terrariaExecutable.trim() || undefined) : undefined,
+        use_steam: setup.kind === 'terraria' && useSteamTerraria,
       }));
       activeTab = 'overview';
       notice = setup.kind === 'terraria' ? 'Servidor Terraria instalado e pronto para iniciar.' : 'Servidor instalado. Aceite a EULA antes de iniciar.';
@@ -1903,6 +1955,7 @@
       setup.loader = 'terraria-vanilla';
       setup.base_loader = '';
       void scanTerrariaLaunchers();
+      void detectTerrariaSteam();
     } else {
       setupVersion = server.version || versions[0]?.id || '';
       setup.loader = 'vanilla';
@@ -1982,7 +2035,7 @@
   <aside class="sidebar">
     <div class="brand">
       <div class="mark"><img src="/shadowpainel.png" alt="" /></div>
-      <div><strong>Shadow<span>Painel</span></strong><small>SEU SERVIDOR MINECRAFT</small></div>
+      <div><strong>Shadow<span>Painel</span></strong><small>{server.kind === 'terraria' ? 'SEU SERVIDOR TERRARIA' : 'SEU SERVIDOR MINECRAFT'}</small></div>
     </div>
     <div class="workspace">
       <div class="server-avatar">☾</div>
@@ -2309,7 +2362,7 @@
         <div class="card-head">
           <div>
             <h3>Conteúdo do servidor</h3>
-            <p>Gerencie {contentKind} como no Prism Launcher: veja o que está instalado e explore o catálogo por categoria.</p>
+            <p>{server.kind === 'terraria' && server.loader === 'terraria-tmodloader' ? 'Gerencie mods .tmod do tModLoader e abra a Steam Workshop para instalar novos mods.' : `Gerencie ${contentKind} como no Prism Launcher: veja o que está instalado e explore o catálogo por categoria.`}</p>
           </div>
           <div style="display:flex; gap:10px;">
             <button class="secondary" on:click={selectAll}>
@@ -2317,14 +2370,20 @@
             </button>
             <button class="secondary" on:click={checkContentUpdates} disabled={updateCheckingContent}>{updateCheckingContent ? 'VERIFICANDO…' : 'VERIFICAR ATUALIZAÇÕES'}</button>
             <button class="secondary" on:click={()=>openContentFolder(contentKind)}>ABRIR PASTA</button>
-            <button class="primary" on:click={openCatalog}>
-              ＋ Adicionar {contentKind === 'mods' ? 'mods' : contentKind === 'plugins' ? 'plugins' : 'datapacks'}
-            </button>
+            {#if server.kind === 'terraria' && server.loader === 'terraria-tmodloader'}
+              <button class="secondary" on:click={()=>contentUploadInput?.click()} disabled={contentUploading}>{contentUploading ? 'ENVIANDO…' : '＋ ADICIONAR .TMOD'}</button>
+              <input bind:this={contentUploadInput} type="file" accept=".tmod,.json,.txt" hidden on:change={uploadTerrariaMod} />
+              <button class="primary" on:click={openCatalog}>ABRIR STEAM WORKSHOP ↗</button>
+            {:else}
+              <button class="primary" on:click={openCatalog}>
+                ＋ Adicionar {contentKind === 'mods' ? 'mods' : contentKind === 'plugins' ? 'plugins' : 'datapacks'}
+              </button>
+            {/if}
           </div>
         </div>
 
         <div class="content-tabs">
-          {#each ([['mods','Mods'],['plugins','Plugins'],['datapacks','Datapacks']] as [string,string][]) as item}
+          {#each ((server.kind === 'terraria' ? [['mods','Mods Terraria']] : [['mods','Mods'],['plugins','Plugins'],['datapacks','Datapacks']]) as [string,string][]) as item}
             <button class:active={contentKind===item[0]}
                     on:click={()=>pickCategory(item[0] as 'mods'|'plugins'|'datapacks')}>
               {item[1]}
@@ -2335,6 +2394,7 @@
           {/each}
         </div>
 
+        {#if server.kind !== 'terraria' || server.loader !== 'terraria-tmodloader'}
         <div class="source-switch">
           <button class:active={contentSource==='modrinth'} on:click={()=>setContentSource('modrinth')}>Modrinth</button>
           <button class:active={contentSource==='curseforge'} on:click={()=>setContentSource('curseforge')}>CurseForge</button>
@@ -2347,8 +2407,15 @@
         {#if contentSource==='curseforge' && contentKind==='datapacks'}
           <div class="inline-warning">O CurseForge não oferece datapacks. Troque para o Modrinth para gerenciar datapacks.</div>
         {/if}
+        {:else}
+          <div class="terraria-workshop-banner">
+            <b>Steam Workshop do tModLoader</b>
+            <span>Os mods são publicados e sincronizados pela Steam. Para servidor dedicado, envie o arquivo <code>.tmod</code> ou use um modpack com <code>install.txt</code> e <code>enabled.json</code>.</span>
+            <button class="secondary" on:click={openTerrariaWorkshop}>ABRIR LOJA DE MODS</button>
+          </div>
+        {/if}
 
-        <div class="content-filters">
+        <div class="content-filters" class:terraria-hidden={server.kind === 'terraria'}>
           <label>
             Versão Minecraft
             <select bind:value={contentVersion}>
@@ -3443,7 +3510,7 @@
                 <select bind:value={setupVersion}>
                   {#each terrariaVersions as version}<option value={version.id}>{version.id}</option>{/each}
                 </select>
-                <small>Selecione uma versão suportada pelo instalador oficial da Terraria.org.</small>
+                <small>{terrariaSteamLoading ? 'Procurando a instalação da Steam…' : terrariaSteam?.terraria_installed ? `Steam encontrada: ${terrariaSteam.terraria_version || 'build local'}. Os arquivos da Steam podem estar mais atualizados que o ZIP da wiki.` : 'Selecione uma versão suportada pelo instalador oficial da Terraria.org. Instale Terraria pela Steam para detectar a build local.'}</small>
               </label>
               <label>Tipo de servidor
                 <select bind:value={setup.loader}>
@@ -3458,6 +3525,12 @@
                 {#if launcherCandidates.length}<select bind:value={terrariaExecutable}><option value="">Usar download oficial</option>{#each launcherCandidates as candidate}<option value={candidate.path}>{candidate.label} — {candidate.path}</option>{/each}</select>{/if}
               </label>
             </div>
+            {#if terrariaSteam?.tmodloader_installed}
+              <div class="inline-warning">tModLoader encontrado na Steam: {terrariaSteam.tmodloader_version || 'build local'}. A loja de mods será a Steam Workshop quando o modo tModLoader estiver selecionado.</div>
+            {/if}
+            {#if terrariaSteam?.terraria_installed}
+              <label class="steam-source-toggle"><input type="checkbox" bind:checked={useSteamTerraria} /> Usar os arquivos atuais da Steam em vez do ZIP da Terraria.org</label>
+            {/if}
           {:else}
             <div class="form-grid">
               <label>

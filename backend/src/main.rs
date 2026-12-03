@@ -38,7 +38,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.16";
+const APP_VERSION: &str = "0.10.17";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -1083,6 +1083,139 @@ fn terraria_launcher_error(loader: &str) -> String {
         "O pacote Terraria {loader} não contém um launcher compatível com {} ({architecture}).",
         terraria_platform_label()
     )
+}
+
+fn steam_library_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut add = |path: PathBuf| {
+        if path.is_dir() && !roots.iter().any(|item| item == &path) {
+            roots.push(path);
+        }
+    };
+    if cfg!(windows) {
+        for variable in ["PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"] {
+            if let Some(value) = std::env::var_os(variable) {
+                add(PathBuf::from(value).join("Steam"));
+            }
+        }
+    } else if cfg!(target_os = "macos") {
+        if let Some(home) = home_dir() {
+            add(home.join("Library/Application Support/Steam"));
+        }
+    } else if let Some(home) = home_dir() {
+        add(home.join(".steam/steam"));
+        add(home.join(".steam/root"));
+        add(home.join(".local/share/Steam"));
+    }
+    roots
+}
+
+fn steam_library_paths() -> Vec<PathBuf> {
+    let mut libraries = Vec::new();
+    for root in steam_library_roots() {
+        libraries.push(root.join("steamapps"));
+        let manifest = root.join("steamapps/libraryfolders.vdf");
+        if let Ok(contents) = fs::read_to_string(manifest) {
+            for line in contents.lines() {
+                if let Some((_, value)) = line.split_once("\"path\"") {
+                    let path = value
+                        .split('"')
+                        .nth(1)
+                        .map(|item| item.replace("\\\\", "\\"));
+                    if let Some(path) = path {
+                        let steamapps = PathBuf::from(path).join("steamapps");
+                        if steamapps.is_dir() && !libraries.iter().any(|item| item == &steamapps) {
+                            libraries.push(steamapps);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    libraries
+}
+
+fn steam_manifest_value(apps: &Path, app_id: &str, key: &str) -> Option<String> {
+    let path = apps.join(format!("appmanifest_{app_id}.acf"));
+    let contents = fs::read_to_string(path).ok()?;
+    contents.lines().find_map(|line| {
+        let line = line.trim();
+        let prefix = format!("\"{key}\"");
+        if !line.starts_with(&prefix) {
+            return None;
+        }
+        line.split('"').nth(3).map(str::to_owned)
+    })
+}
+
+fn steam_game_dir(app_id: &str, names: &[&str]) -> Option<(PathBuf, String)> {
+    for apps in steam_library_paths() {
+        let build = steam_manifest_value(&apps, app_id, "buildid")
+            .map(|id| format!("Steam build {id}"))
+            .unwrap_or_else(|| "Steam (versão local)".into());
+        for name in names {
+            let path = apps.join("common").join(name);
+            if path.is_dir() {
+                let version = embedded_terraria_version(&path).unwrap_or(build);
+                return Some((path, version));
+            }
+        }
+    }
+    None
+}
+
+fn embedded_terraria_version(dir: &Path) -> Option<String> {
+    let candidates = [
+        dir.join("TerrariaServer.exe"),
+        dir.join("TerrariaServer.bin.x86_64"),
+        dir.join("TerrariaServer.bin.osx"),
+        dir.join("Terraria Server.app/Contents/MacOS/TerrariaServer.bin.osx"),
+    ];
+    for path in candidates {
+        let Ok(bytes) = fs::read(path) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        for marker in ["1.4.6.", "1.4.5.", "1.4.4.", "1.4.3."] {
+            if let Some(start) = text.find(marker) {
+                let version: String = text[start..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                if version.matches('.').count() >= 2 {
+                    return Some(version);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[derive(Serialize)]
+struct TerrariaSteamInfo {
+    terraria_installed: bool,
+    tmodloader_installed: bool,
+    terraria_path: Option<String>,
+    tmodloader_path: Option<String>,
+    terraria_version: Option<String>,
+    tmodloader_version: Option<String>,
+    workshop_url: String,
+}
+
+async fn terraria_steam() -> Result<Json<TerrariaSteamInfo>, ApiErr> {
+    let terraria = steam_game_dir("105600", &["Terraria", "terraria"]);
+    let tmodloader = steam_game_dir("1281930", &["tModLoader", "tModLoader"]);
+    Ok(Json(TerrariaSteamInfo {
+        terraria_installed: terraria.is_some(),
+        tmodloader_installed: tmodloader.is_some(),
+        terraria_path: terraria
+            .as_ref()
+            .map(|(path, _)| path.display().to_string()),
+        tmodloader_path: tmodloader
+            .as_ref()
+            .map(|(path, _)| path.display().to_string()),
+        terraria_version: terraria.map(|(_, version)| version),
+        tmodloader_version: tmodloader.map(|(_, version)| version),
+        workshop_url: "https://steamcommunity.com/app/1281930/workshop/".into(),
+    }))
 }
 
 fn detect_launch(dir: &Path) -> Option<Launch> {
@@ -6517,6 +6650,8 @@ struct CreateServerRequest {
     memory_limit_gb: u64,
     #[serde(default)]
     terraria_executable: Option<String>,
+    #[serde(default)]
+    use_steam: bool,
 }
 
 async fn save_download(client: &reqwest::Client, url: &str, path: &Path) -> Result<(), ApiErr> {
@@ -7248,12 +7383,27 @@ async fn install_terraria(
     loader: &str,
     version: &str,
     selected_executable: Option<&str>,
+    use_steam: bool,
 ) -> Result<(), ApiErr> {
+    if use_steam {
+        let (source, _) = if loader == "terraria-tmodloader" {
+            steam_game_dir("1281930", &["tModLoader", "tModLoader"])
+        } else {
+            steam_game_dir("105600", &["Terraria", "terraria"])
+        }
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Não encontrei esta instalação na Steam."))?;
+        let target = dir.to_path_buf();
+        tokio::task::spawn_blocking(move || copy_directory_contents(&source, &target))
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("Cópia Steam interrompida: {e}")))?
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("Falha ao copiar arquivos da Steam: {e}")))?;
+        if detect_launch(dir).is_none() {
+            return Err(err(StatusCode::BAD_GATEWAY, terraria_launcher_error(loader)));
+        }
+        return Ok(());
+    }
     let version_code = terraria_version_code(version).ok_or_else(|| {
-        err(
-            StatusCode::BAD_REQUEST,
-            "Versão Terraria não disponível no catálogo oficial.",
-        )
+        err(StatusCode::BAD_REQUEST, "Versão Terraria não disponível no catálogo oficial.")
     })?;
     if loader == "terraria-tmodloader" {
         install_terraria_tmodloader(client, dir).await?;
@@ -7274,6 +7424,21 @@ async fn install_terraria(
             if path.is_file() {
                 make_executable(&path).await;
             }
+        }
+    }
+    Ok(())
+}
+
+fn copy_directory_contents(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let source_path = entry.path();
+        let target_path = target.join(entry.file_name());
+        if source_path.is_dir() {
+            copy_directory_contents(&source_path, &target_path)?;
+        } else if source_path.is_file() {
+            fs::copy(source_path, target_path)?;
         }
     }
     Ok(())
@@ -7403,6 +7568,7 @@ async fn create_server(
             req.loader.trim(),
             req.version.trim(),
             req.terraria_executable.as_deref(),
+            req.use_steam,
         )
         .await
     } else {
@@ -7746,6 +7912,77 @@ async fn list_content(
     }
     items.sort_by_key(|a| a.filename.to_lowercase());
     Ok(Json(json!({"items": items})))
+}
+
+#[derive(Deserialize)]
+struct ContentUploadQuery {
+    kind: String,
+    filename: String,
+}
+
+async fn upload_content(
+    State(app): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<ContentUploadQuery>,
+    body: Body,
+) -> Result<Json<Value>, ApiErr> {
+    let filename = Path::new(&query.filename)
+        .file_name()
+        .and_then(|item| item.to_str())
+        .filter(|item| *item == query.filename && !item.is_empty())
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Nome de arquivo inválido."))?;
+    let kind = query.kind.trim().to_ascii_lowercase();
+    let (base, status, is_terraria) = {
+        let i = app.0.lock().await;
+        (
+            expand(&i.cfg.server_dir),
+            i.status,
+            i.cfg.kind == "terraria",
+        )
+    };
+    if status != Status::Offline {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Pare o servidor antes de adicionar mods.",
+        ));
+    }
+    if kind != "mods" {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "O upload local está disponível para mods.",
+        ));
+    }
+    let extension = Path::new(filename)
+        .extension()
+        .and_then(|item| item.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let valid = if is_terraria {
+        extension == "tmod" || filename == "install.txt" || filename == "enabled.json"
+    } else {
+        extension == "jar" || extension == "zip"
+    };
+    if !valid {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            if is_terraria {
+                "Terraria aceita arquivos .tmod, install.txt ou enabled.json."
+            } else {
+                "Minecraft aceita arquivos .jar ou .zip nesta área."
+            },
+        ));
+    }
+    let dir = content_dir(&base, "mods").expect("mods é um diretório válido");
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Falha ao preparar Mods: {e}"),
+        )
+    })?;
+    let target = dir.join(filename);
+    let bytes = save_upload(body, &target, 512 * 1024 * 1024).await?;
+    Ok(Json(
+        json!({"ok": true, "filename": filename, "size": bytes}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -10657,6 +10894,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/network/diagnose", get(network_diagnose))
         .route("/api/minecraft/versions", get(minecraft_versions))
         .route("/api/terraria/versions", get(terraria_versions_endpoint))
+        .route("/api/terraria/steam", get(terraria_steam))
         .route("/api/server/types", get(server_types))
         .route("/api/terraria/scan", get(terraria_scan))
         .route("/api/server/create", post(create_server))
@@ -10665,6 +10903,10 @@ async fn main() -> anyhow::Result<()> {
             post(import_server_jar).layer(DefaultBodyLimit::max(MAX_SERVER_JAR_BYTES)),
         )
         .route("/api/content", get(list_content))
+        .route(
+            "/api/content/upload",
+            post(upload_content).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
+        )
         .route("/api/content/delete", post(delete_content))
         .route("/api/content/search", post(search_content))
         .route("/api/content/versions", get(get_content_versions))

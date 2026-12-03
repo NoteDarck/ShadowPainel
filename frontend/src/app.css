@@ -319,6 +319,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .empty { min-height:100px; border:1px dashed var(--border); border-radius:8px; color:var(--muted); padding:28px 18px; text-align:center; font-size:12px; }
 .empty b { color:var(--accent-2); }
 .setup-card { max-width:1000px; }
+.setup-platforms button { flex:1; min-width:0; white-space:nowrap; }
+.setup-platforms button small { display:block; margin-top:4px; white-space:normal; }
 .setup-steps { display:flex; gap:8px; margin:-4px 0 26px; }
 .setup-steps span { background:var(--panel-2); border:1px solid var(--border); color:var(--muted); border-radius:20px; padding:8px 14px; font:10px 'DM Mono'; }
 .setup-steps span.current { color:var(--accent-2); border-color:rgba(141,93,255,.5); background:rgba(141,93,255,.1); }
@@ -332,6 +334,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .content-filters select, .content-toolbar select { width:100%; background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:11px 12px; color:var(--text); font:12px Inter,sans-serif; appearance: none; -webkit-appearance: none; background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238d96aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e"); background-repeat: no-repeat; background-position: right 12px center; background-size: 16px; padding-right: 40px; }
 .content-filters select option, .content-toolbar select option { background:var(--panel); color:var(--text); }
 .selected-version { display:block; color:var(--accent-2); font-size:10px; margin-top:5px; font-weight:500; }
+.terraria-hidden { display:none !important; }
+.terraria-workshop-banner { display:flex; align-items:center; gap:14px; margin:0 0 18px; padding:14px 16px; background:rgba(141,93,255,.07); border:1px solid rgba(141,93,255,.22); border-radius:8px; }
+.terraria-workshop-banner b { color:var(--accent-2); white-space:nowrap; }
+.terraria-workshop-banner span { flex:1; color:var(--muted); font-size:11px; line-height:1.45; }
+.terraria-workshop-banner code { color:var(--accent-2); font-family:'DM Mono'; }
 
 .content-section-head { display:flex; justify-content:space-between; align-items:center; gap:14px; margin:22px 0 12px; }
 .content-section-head h4 { color:#fff; font:600 15px Outfit,sans-serif; margin-right:auto; }
