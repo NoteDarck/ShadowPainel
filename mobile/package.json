@@ -1,6 +1,6 @@
 {
   "name": "shadowpainel-android",
-  "version": "0.10.21",
+  "version": "0.10.22",
   "private": true,
   "main": "expo/AppEntry.js",
   "scripts": {
