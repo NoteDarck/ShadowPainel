@@ -38,7 +38,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.19";
+const APP_VERSION: &str = "0.10.20";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -2505,6 +2505,11 @@ fn strip_ansi(input: &str) -> String {
 
 fn log_kind(line: &str) -> &'static str {
     let lower = line.to_ascii_lowercase();
+    // O servidor Terraria imprime esta mensagem ao habilitar o arquivo de
+    // log; ela não representa uma falha de inicialização.
+    if lower.contains("error logging enabled") {
+        return "info";
+    }
     if lower.contains("fatal")
         || lower.contains("error")
         || lower.contains("exception")
@@ -2569,12 +2574,23 @@ async fn wait_child(app: AppState, mut child: Child, kill_rx: oneshot::Receiver<
     }
 }
 
-async fn send_line(i: &mut Inner, line: &str) -> bool {
+async fn send_line(i: &mut Inner, line: &str) -> Result<(), String> {
     match i.stdin.as_mut() {
         Some(s) => {
-            s.write_all(format!("{line}\n").as_bytes()).await.is_ok() && s.flush().await.is_ok()
+            // O Terraria no Windows lê o menu pelo fluxo de entrada do
+            // processo. CRLF é necessário para que a linha seja reconhecida
+            // de forma consistente quando o servidor é iniciado sem uma
+            // janela de console visível.
+            let ending = if cfg!(windows) { "\r\n" } else { "\n" };
+            s.write_all(format!("{line}{ending}").as_bytes())
+                .await
+                .map_err(|e| format!("falha ao escrever no stdin: {e}"))?;
+            s.flush()
+                .await
+                .map_err(|e| format!("falha ao liberar o stdin: {e}"))?;
+            Ok(())
         }
-        None => false,
+        None => Err("stdin do processo não está disponível".into()),
     }
 }
 
@@ -3791,7 +3807,12 @@ async fn stop(State(app): State<AppState>) -> ApiResult {
         return Err(err(StatusCode::CONFLICT, "O servidor não está online"));
     }
     i.status = Status::Stopping;
-    send_line(&mut i, "stop").await;
+    if let Err(e) = send_line(&mut i, "stop").await {
+        i.push(
+            format!("Não foi possível enviar stop ao Terraria: {e}"),
+            "error",
+        );
+    }
     i.push("Parando o servidor (comando stop)…", "warning");
     let a = app.clone();
     tokio::spawn(async move {
@@ -5468,10 +5489,10 @@ async fn command(
     if i.status != Status::Online {
         return Err(err(StatusCode::CONFLICT, "Servidor offline."));
     }
-    if !send_line(&mut i, cmd).await {
+    if let Err(detail) = send_line(&mut i, cmd).await {
         return Err(err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Falha ao enviar comando.",
+            format!("Falha ao enviar comando ao servidor: {detail}"),
         ));
     }
     if !cmd.is_empty() {
@@ -10783,7 +10804,7 @@ async fn shutdown_server(app: &AppState) {
             return;
         }
         i.status = Status::Stopping;
-        send_line(&mut i, "stop").await;
+        let _ = send_line(&mut i, "stop").await;
     }
     for _ in 0..20 {
         tokio::time::sleep(Duration::from_millis(500)).await;
