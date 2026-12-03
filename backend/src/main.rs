@@ -1218,6 +1218,261 @@ async fn terraria_steam() -> Result<Json<TerrariaSteamInfo>, ApiErr> {
     }))
 }
 
+#[derive(Deserialize)]
+struct TerrariaWorkshopSearchRequest {
+    query: String,
+    #[serde(default = "default_workshop_page")]
+    page: u32,
+}
+
+fn default_workshop_page() -> u32 {
+    1
+}
+
+#[derive(Serialize)]
+struct TerrariaWorkshopItem {
+    id: String,
+    title: String,
+    description: String,
+    preview_url: Option<String>,
+    url: String,
+}
+
+async fn terraria_workshop_search(
+    Json(req): Json<TerrariaWorkshopSearchRequest>,
+) -> Result<Json<Value>, ApiErr> {
+    let query = req.query.trim();
+    if query.len() < 2 || query.len() > 120 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Digite entre 2 e 120 caracteres para pesquisar na Workshop.",
+        ));
+    }
+    let page = req.page.clamp(1, 60);
+    let body = reqwest::Client::new()
+        .get("https://steamcommunity.com/workshop/browse/")
+        .query(&[
+            ("appid", "1281930"),
+            ("searchtext", query),
+            ("browsesort", "textsearch"),
+            ("section", "readytouseitems"),
+            ("p", &page.to_string()),
+        ])
+        .header("User-Agent", format!("ShadowPainel/{APP_VERSION}"))
+        .send()
+        .await
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, format!("Steam Workshop: {e}")))?
+        .error_for_status()
+        .map_err(|e| {
+            err(
+                StatusCode::BAD_GATEWAY,
+                format!("Steam Workshop retornou erro: {e}"),
+            )
+        })?
+        .text()
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::BAD_GATEWAY,
+                format!("Resposta da Steam inválida: {e}"),
+            )
+        })?;
+    let marker = "\\\"results\\\":";
+    let end_marker = "],\\\"total_count\\\"";
+    let start = body.find(marker).ok_or_else(|| {
+        err(
+            StatusCode::BAD_GATEWAY,
+            "A Steam não retornou resultados legíveis.",
+        )
+    })? + marker.len();
+    let end = body[start..]
+        .find(end_marker)
+        .map(|offset| start + offset + 1)
+        .ok_or_else(|| {
+            err(
+                StatusCode::BAD_GATEWAY,
+                "A Steam mudou o formato da resposta da Workshop.",
+            )
+        })?;
+    let raw = body[start..end].replace("\\\"", "\"");
+    let values: Vec<Value> = serde_json::from_str(&raw).map_err(|e| {
+        err(
+            StatusCode::BAD_GATEWAY,
+            format!("Resultados da Workshop inválidos: {e}"),
+        )
+    })?;
+    let items = values
+        .into_iter()
+        .filter_map(|item| {
+            let id = item["publishedfileid"].as_str()?.to_owned();
+            Some(TerrariaWorkshopItem {
+                title: item["title"]
+                    .as_str()
+                    .unwrap_or("Mod sem título")
+                    .to_owned(),
+                description: item["short_description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                preview_url: item["preview_url"].as_str().map(ToOwned::to_owned),
+                url: format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}"),
+                id,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(
+        json!({"items": items, "page": page, "source": "Steam Workshop / tModLoader"}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct TerrariaWorkshopInstallRequest {
+    ids: Vec<String>,
+}
+
+fn steamcmd_executable() -> Option<String> {
+    if let Ok(path) = std::env::var("STEAMCMD_PATH") {
+        if !path.trim().is_empty() && Path::new(path.trim()).is_file() {
+            return Some(path);
+        }
+    }
+    if cfg!(windows) {
+        Some("steamcmd.exe".into())
+    } else {
+        Some("steamcmd".into())
+    }
+}
+
+fn find_tmod_workshop_files(root: &Path, output: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            find_tmod_workshop_files(&path, output);
+        } else if path.extension().and_then(|value| value.to_str()) == Some("tmod") {
+            output.push(path);
+        }
+    }
+}
+
+async fn terraria_workshop_install(
+    State(app): State<AppState>,
+    Json(req): Json<TerrariaWorkshopInstallRequest>,
+) -> Result<Json<Value>, ApiErr> {
+    let ids = req
+        .ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if ids.is_empty()
+        || ids.len() > 50
+        || ids
+            .iter()
+            .any(|id| !id.chars().all(|ch| ch.is_ascii_digit()))
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Informe de 1 a 50 IDs numéricos da Steam Workshop.",
+        ));
+    }
+    let (dir, tmodloader_path) = {
+        let i = app.0.lock().await;
+        if i.cfg.kind != "terraria" || i.cfg.loader != "terraria-tmodloader" {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "A Workshop da Steam exige um servidor Terraria com tModLoader.",
+            ));
+        }
+        if i.status != Status::Offline {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "Pare o servidor antes de instalar mods da Workshop.",
+            ));
+        }
+        (
+            expand(&i.cfg.server_dir),
+            steam_game_dir("1281930", &["tModLoader", "tModLoader"]),
+        )
+    };
+    let mods_dir = dir.join("Mods");
+    tokio::fs::create_dir_all(&mods_dir).await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Não foi possível criar a pasta Mods: {e}"),
+        )
+    })?;
+    let install_path = mods_dir.join("install.txt");
+    let existing = tokio::fs::read_to_string(&install_path)
+        .await
+        .unwrap_or_default();
+    let mut all_ids = existing
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.chars().all(|ch| ch.is_ascii_digit()))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    for id in &ids {
+        if !all_ids.contains(id) {
+            all_ids.push(id.clone());
+        }
+    }
+    tokio::fs::write(&install_path, format!("{}\n", all_ids.join("\n")))
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Não foi possível salvar install.txt: {e}"),
+            )
+        })?;
+
+    let Some(steamcmd) = steamcmd_executable() else {
+        return Ok(Json(
+            json!({"ok": true, "installed": 0, "queued": ids.len(), "message": "IDs adicionados a Mods/install.txt. Instale SteamCMD para baixar automaticamente os arquivos."}),
+        ));
+    };
+    let workshop_root = tmodloader_path
+        .and_then(|(path, _)| path.ancestors().nth(2).map(Path::to_path_buf))
+        .map(|steamapps| steamapps.join("workshop/content/1281930"));
+    let mut downloaded = 0usize;
+    for id in &ids {
+        let result = tokio::time::timeout(
+            Duration::from_secs(300),
+            Command::new(&steamcmd)
+                .args([
+                    "+login",
+                    "anonymous",
+                    "+workshop_download_item",
+                    "1281930",
+                    id,
+                    "+quit",
+                ])
+                .output(),
+        )
+        .await;
+        if !matches!(result, Ok(Ok(output)) if output.status.success()) {
+            continue;
+        }
+        if let Some(root) = &workshop_root {
+            let mut files = Vec::new();
+            find_tmod_workshop_files(&root.join(id), &mut files);
+            for file in files {
+                if let Some(name) = file.file_name() {
+                    if tokio::fs::copy(&file, mods_dir.join(name)).await.is_ok() {
+                        downloaded += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(Json(
+        json!({"ok": true, "installed": downloaded, "queued": ids.len(), "message": if downloaded > 0 { format!("{downloaded} mod(s) da Workshop copiado(s) para Mods.") } else { "IDs adicionados a Mods/install.txt; o download será concluído pelo SteamCMD/tModLoader.".into() }}),
+    ))
+}
+
 fn detect_launch(dir: &Path) -> Option<Launch> {
     for native in terraria_native_candidates() {
         if dir.join(native).is_file() {
@@ -1744,6 +1999,13 @@ struct LogLine {
     kind: String,
 }
 
+struct ParallelProcess {
+    status: Status,
+    stdin: Option<ChildStdin>,
+    kill_tx: Option<oneshot::Sender<()>>,
+    players: u32,
+}
+
 struct Inner {
     cfg: Config,
     profiles: Vec<Config>,
@@ -1759,6 +2021,7 @@ struct Inner {
     pid: Option<u32>,
     stdin: Option<ChildStdin>,
     kill_tx: Option<oneshot::Sender<()>>,
+    parallel: HashMap<String, ParallelProcess>,
     installing: bool,
     transferring: bool,
     e4all_link: Option<String>,
@@ -1788,6 +2051,7 @@ impl Inner {
             pid: None,
             stdin: None,
             kill_tx: None,
+            parallel: HashMap::new(),
             installing: false,
             transferring: false,
             e4all_link: None,
@@ -2574,22 +2838,21 @@ async fn wait_child(app: AppState, mut child: Child, kill_rx: oneshot::Receiver<
     }
 }
 
+async fn send_stdin(stdin: &mut ChildStdin, line: &str) -> Result<(), String> {
+    let ending = if cfg!(windows) { "\r\n" } else { "\n" };
+    stdin
+        .write_all(format!("{line}{ending}").as_bytes())
+        .await
+        .map_err(|e| format!("falha ao escrever no stdin: {e}"))?;
+    stdin
+        .flush()
+        .await
+        .map_err(|e| format!("falha ao liberar stdin: {e}"))
+}
+
 async fn send_line(i: &mut Inner, line: &str) -> Result<(), String> {
     match i.stdin.as_mut() {
-        Some(s) => {
-            // O Terraria no Windows lê o menu pelo fluxo de entrada do
-            // processo. CRLF é necessário para que a linha seja reconhecida
-            // de forma consistente quando o servidor é iniciado sem uma
-            // janela de console visível.
-            let ending = if cfg!(windows) { "\r\n" } else { "\n" };
-            s.write_all(format!("{line}{ending}").as_bytes())
-                .await
-                .map_err(|e| format!("falha ao escrever no stdin: {e}"))?;
-            s.flush()
-                .await
-                .map_err(|e| format!("falha ao liberar o stdin: {e}"))?;
-            Ok(())
-        }
+        Some(stdin) => send_stdin(stdin, line).await,
         None => Err("stdin do processo não está disponível".into()),
     }
 }
@@ -2621,11 +2884,7 @@ fn summary(profile: &Config, active_dir: &str, active_status: Status) -> ServerS
         server_dir: profile.server_dir.clone(),
         installed: detect_launch(&dir).is_some() || dir.join("server.properties").is_file(),
         active: profile.server_dir == active_dir,
-        status: if profile.server_dir == active_dir {
-            active_status
-        } else {
-            Status::Offline
-        },
+        status: active_status,
         server_size_bytes: directory_size(&dir),
     }
 }
@@ -2637,7 +2896,17 @@ async fn servers(State(app): State<AppState>) -> Result<Json<Value>, ApiErr> {
     let items: Vec<ServerSummary> = i
         .profiles
         .iter()
-        .map(|profile| summary(profile, &active_dir, active_status))
+        .map(|profile| {
+            let status = if profile.server_dir == active_dir {
+                active_status
+            } else {
+                i.parallel
+                    .get(&profile.server_dir)
+                    .map(|process| process.status)
+                    .unwrap_or(Status::Offline)
+            };
+            summary(profile, &active_dir, status)
+        })
         .collect();
     Ok(Json(json!({"servers": items})))
 }
@@ -3659,6 +3928,257 @@ async fn java_ensure(State(app): State<AppState>, Json(req): Json<JavaEnsureRequ
     ensure_java_for_version(&app, &version).await?;
     let mut i = app.0.lock().await;
     Ok(Json(view(&mut i)))
+}
+
+#[derive(Deserialize)]
+struct ParallelServerRequest {
+    server_dir: String,
+}
+
+async fn java_for_profile(profile: &Config) -> Result<String, ApiErr> {
+    let required = java_major_for_version(&profile.version);
+    if detect_java_major(&profile.java_path).await == Some(required) {
+        return Ok(profile.java_path.clone());
+    }
+    if let Some(path) = managed_java_path(required) {
+        return Ok(path.to_string_lossy().into_owned());
+    }
+    let path = install_managed_java(required).await?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn push_parallel_log(i: &mut Inner, server_dir: &str, text: String) {
+    let logs = i.logs_by_server.entry(server_dir.to_owned()).or_default();
+    if logs.len() >= MAX_LOGS {
+        logs.pop_front();
+    }
+    logs.push_back(LogLine {
+        time: Local::now().format("%H:%M:%S").to_string(),
+        kind: log_kind(&text).into(),
+        text,
+    });
+}
+
+async fn pump_parallel<R: AsyncRead + Unpin>(app: AppState, server_dir: String, reader: R) {
+    let mut lines = BufReader::new(reader).lines();
+    while let Ok(Some(raw_line)) = lines.next_line().await {
+        let line = strip_ansi(&raw_line);
+        let mut i = app.0.lock().await;
+        if let Some(process) = i.parallel.get_mut(&server_dir) {
+            if line.contains(" joined the game") {
+                process.players += 1;
+            } else if line.contains(" left the game") {
+                process.players = process.players.saturating_sub(1);
+            }
+        }
+        push_parallel_log(&mut i, &server_dir, line);
+    }
+}
+
+async fn wait_parallel(
+    app: AppState,
+    server_dir: String,
+    mut child: Child,
+    kill_rx: oneshot::Receiver<()>,
+) {
+    let result = tokio::select! {
+        r = child.wait() => r,
+        k = kill_rx => {
+            if k.is_ok() { let _ = child.kill().await; }
+            child.wait().await
+        }
+    };
+    let mut i = app.0.lock().await;
+    i.parallel.remove(&server_dir);
+    push_parallel_log(
+        &mut i,
+        &server_dir,
+        match result {
+            Ok(code) => format!("Servidor secundário encerrado ({code})."),
+            Err(error) => format!("Erro ao aguardar servidor secundário: {error}"),
+        },
+    );
+}
+
+async fn start_parallel(
+    State(app): State<AppState>,
+    Json(req): Json<ParallelServerRequest>,
+) -> Result<Json<Value>, ApiErr> {
+    let profile = {
+        let i = app.0.lock().await;
+        if i.installing {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "Aguarde a instalação terminar antes de iniciar.",
+            ));
+        }
+        if req.server_dir == i.cfg.server_dir {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "Este é o servidor selecionado; use o botão principal para iniciá-lo.",
+            ));
+        }
+        if i.parallel
+            .get(&req.server_dir)
+            .is_some_and(|process| process.status != Status::Offline)
+        {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "Este servidor já está em execução ou parando.",
+            ));
+        }
+        i.profiles
+            .iter()
+            .find(|profile| profile.server_dir == req.server_dir)
+            .cloned()
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Servidor não encontrado."))?
+    };
+    let dir = expand(&profile.server_dir);
+    let launch = detect_launch(&dir).ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "Nenhum servidor instalado nesta pasta.",
+        )
+    })?;
+    if profile.kind != "terraria" && !eula_accepted(&dir) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Aceite a EULA antes de iniciar este servidor.",
+        ));
+    }
+    let is_terraria = profile.kind == "terraria";
+    let java_path = if is_terraria {
+        String::new()
+    } else {
+        java_for_profile(&profile).await?
+    };
+    let mut cmd = if is_terraria {
+        match launch.clone() {
+            Launch::Native(ref native) if cfg!(windows) && native.ends_with(".bat") => {
+                let mut command = Command::new("cmd");
+                command.args(["/C", native]);
+                command
+            }
+            Launch::Native(ref native) if native.ends_with(".sh") => {
+                let mut command = Command::new("sh");
+                command.arg(native);
+                command
+            }
+            Launch::Native(ref native) => Command::new(dir.join(native)),
+            _ => return Err(err(StatusCode::BAD_REQUEST, "Launcher Terraria inválido.")),
+        }
+    } else {
+        let mut command = Command::new(&java_path);
+        command
+            .current_dir(&dir)
+            .arg(format!("-Xmx{}G", profile.memory_limit_gb))
+            .arg("-Dfile.encoding=UTF-8");
+        command
+    };
+    cmd.current_dir(&dir);
+    let launch_name = match launch {
+        Launch::Jar(jar) => {
+            cmd.args(["-jar", &jar, "nogui"]);
+            jar
+        }
+        Launch::Args(args) => {
+            cmd.arg(format!("@{args}")).arg("nogui");
+            args
+        }
+        Launch::Native(native) => native,
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    hide_console_window(&mut cmd);
+    let mut child = cmd.spawn().map_err(|error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Falha ao iniciar servidor secundário com {launch_name}: {error}"),
+        )
+    })?;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (tx, rx) = oneshot::channel();
+    let target = profile.server_dir.clone();
+    {
+        let mut i = app.0.lock().await;
+        i.parallel.insert(
+            target.clone(),
+            ParallelProcess {
+                status: Status::Online,
+                stdin,
+                kill_tx: Some(tx),
+                players: 0,
+            },
+        );
+        push_parallel_log(
+            &mut i,
+            &target,
+            format!("Iniciando servidor em paralelo com {launch_name}."),
+        );
+    }
+    if let Some(stdout) = stdout {
+        tokio::spawn(pump_parallel(app.clone(), target.clone(), stdout));
+    }
+    if let Some(stderr) = stderr {
+        tokio::spawn(pump_parallel(app.clone(), target.clone(), stderr));
+    }
+    tokio::spawn(wait_parallel(app.clone(), target.clone(), child, rx));
+    Ok(Json(
+        json!({"ok": true, "server_dir": target, "status": "online"}),
+    ))
+}
+
+async fn stop_parallel(
+    State(app): State<AppState>,
+    Json(req): Json<ParallelServerRequest>,
+) -> Result<Json<Value>, ApiErr> {
+    let mut i = app.0.lock().await;
+    let process = i.parallel.get_mut(&req.server_dir).ok_or_else(|| {
+        err(
+            StatusCode::NOT_FOUND,
+            "Servidor paralelo não está em execução.",
+        )
+    })?;
+    if process.status != Status::Online {
+        return Err(err(StatusCode::CONFLICT, "Este servidor já está parando."));
+    }
+    process.status = Status::Stopping;
+    if let Some(stdin) = process.stdin.as_mut() {
+        let _ = send_stdin(stdin, "stop").await;
+    }
+    push_parallel_log(&mut i, &req.server_dir, "Parando servidor paralelo…".into());
+    let target = req.server_dir.clone();
+    let timeout_app = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(STOP_TIMEOUT).await;
+        let mut i = timeout_app.0.lock().await;
+        let mut timed_out = false;
+        let sender = if let Some(process) = i.parallel.get_mut(&target) {
+            if process.status == Status::Stopping {
+                timed_out = true;
+                process.kill_tx.take()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if timed_out {
+            push_parallel_log(
+                &mut i,
+                &target,
+                "Tempo esgotado: encerrando servidor paralelo à força.".into(),
+            );
+        }
+        if let Some(tx) = sender {
+            let _ = tx.send(());
+        }
+    });
+    Ok(Json(json!({"ok": true, "status": "stopping"})))
 }
 
 async fn start(State(app): State<AppState>) -> ApiResult {
@@ -10898,6 +11418,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/state", get(state))
         .route("/api/servers", get(servers))
         .route("/api/servers/switch", post(switch_server))
+        .route("/api/servers/start", post(start_parallel))
+        .route("/api/servers/stop", post(stop_parallel))
         .route("/api/server/start", post(start))
         .route("/api/server/stop", post(stop))
         .route("/api/server/files", get(server_files))
@@ -10937,6 +11459,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/minecraft/versions", get(minecraft_versions))
         .route("/api/terraria/versions", get(terraria_versions_endpoint))
         .route("/api/terraria/steam", get(terraria_steam))
+        .route(
+            "/api/terraria/workshop/search",
+            post(terraria_workshop_search),
+        )
+        .route(
+            "/api/terraria/workshop/install",
+            post(terraria_workshop_install),
+        )
         .route("/api/server/types", get(server_types))
         .route("/api/terraria/scan", get(terraria_scan))
         .route("/api/server/create", post(create_server))

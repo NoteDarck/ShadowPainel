@@ -339,6 +339,18 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .terraria-workshop-banner b { color:var(--accent-2); white-space:nowrap; }
 .terraria-workshop-banner span { flex:1; color:var(--muted); font-size:11px; line-height:1.45; }
 .terraria-workshop-banner code { color:var(--accent-2); font-family:'DM Mono'; }
+.workshop-search-row { width:100%; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.workshop-search-row input { flex:1; min-width:190px; background:var(--bg); border:1px solid var(--border); border-radius:7px; padding:10px 12px; color:var(--text); font-size:11px; }
+.workshop-search-row .primary, .workshop-search-row .secondary { padding:10px 13px; font-size:10px; }
+.workshop-results { width:100%; display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:8px; }
+.workshop-result { display:flex; align-items:center; gap:9px; min-width:0; padding:9px; background:var(--panel-2); border:1px solid var(--border); border-radius:7px; cursor:pointer; }
+.workshop-result.selected { border-color:var(--accent); background:rgba(141,93,255,.12); }
+.workshop-result input { accent-color:var(--accent); }
+.workshop-result img { width:42px; height:42px; object-fit:cover; border-radius:5px; background:var(--bg); }
+.workshop-result span { min-width:0; display:flex; flex-direction:column; gap:3px; }
+.workshop-result b { color:#fff; font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.workshop-result small { color:var(--muted); font-size:9px; line-height:1.3; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.workshop-result code { color:var(--faint); font:9px 'DM Mono'; }
 
 .content-section-head { display:flex; justify-content:space-between; align-items:center; gap:14px; margin:22px 0 12px; }
 .content-section-head h4 { color:#fff; font:600 15px Outfit,sans-serif; margin-right:auto; }
@@ -746,7 +758,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .server-browser-status em { color:var(--faint); font:600 8px 'DM Mono'; font-style:normal; }
 .server-browser-status em.online { color:var(--green); }
 .server-browser-list { display:grid; gap:10px; margin-top:18px; }
-.server-browser-card { width:100%; display:flex; align-items:center; gap:14px; padding:14px; background:linear-gradient(100deg,var(--panel-2),var(--panel)); border:1px solid var(--border); border-radius:10px; color:var(--text); text-align:left; cursor:pointer; transition:.18s; }
+.server-browser-card { width:100%; display:flex; align-items:center; gap:14px; padding:14px; background:linear-gradient(100deg,var(--panel-2),var(--panel)); border:1px solid var(--border); border-radius:10px; color:var(--text); text-align:left; transition:.18s; }
 .server-browser-card:hover, .server-browser-card.active { border-color:var(--accent); transform:translateY(-1px); }
 .server-browser-card:disabled { cursor:not-allowed; opacity:.75; }
 .server-browser-icon { width:54px; height:54px; font-size:28px; border-radius:10px; }
@@ -756,7 +768,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .server-browser-copy .server-path { color:var(--faint); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:10px 'DM Mono'; }
 .server-browser-status { min-width:100px; display:flex; flex-direction:column; align-items:flex-end; gap:4px; }
 .server-browser-status small { color:var(--faint); font-size:9px; }
-.server-browser-arrow { color:var(--accent); font-size:26px; }
+.server-browser-actions { display:flex; align-items:center; gap:7px; flex-wrap:wrap; justify-content:flex-end; }
 
 .settings-subhead { margin: 28px 0 14px; padding-top: 20px; border-top: 1px dashed var(--border); }
 .settings-subhead h4 { color:#fff; font:600 16px Outfit,sans-serif; }

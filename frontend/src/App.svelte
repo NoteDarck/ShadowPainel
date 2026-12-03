@@ -100,6 +100,7 @@
     terraria_version:string|null; tmodloader_version:string|null;
     workshop_url:string;
   };
+  type TerrariaWorkshopItem = { id:string; title:string; description:string; preview_url?:string; url:string };
 
   type MetricPoint = { time:string; cpu:number; memory:number; players:number };
 
@@ -236,6 +237,11 @@
   let worldImporting = false;
   let terrariaExecutable = '';
   let terrariaVersions:TerrariaVersion[] = [];
+  let workshopQuery = '';
+  let workshopResults:TerrariaWorkshopItem[] = [];
+  let workshopLoading = false;
+  let workshopInstalling = false;
+  let workshopSelected = new Set<string>();
 
   let catalogSelected: Set<string> = new Set();
   let catalogSources:Record<string,string> = {};
@@ -946,6 +952,30 @@
     window.location.href = `steam://openurl/${webUrl}`;
   }
 
+  async function searchTerrariaWorkshop() {
+    if (workshopQuery.trim().length < 2) { setNotice('Digite pelo menos 2 caracteres para pesquisar na Workshop.'); return; }
+    workshopLoading = true;
+    try {
+      const data = await api<{items:TerrariaWorkshopItem[]}>('/terraria/workshop/search', json({query:workshopQuery.trim(), page:1}));
+      workshopResults = data.items || [];
+      workshopSelected = new Set();
+      if (!workshopResults.length) setNotice('Nenhum mod encontrado na Steam Workshop.');
+    } catch(e) { fail(e, 'Não foi possível pesquisar na Steam Workshop.'); }
+    finally { workshopLoading = false; }
+  }
+
+  async function installTerrariaWorkshop() {
+    if (!workshopSelected.size) { setNotice('Selecione pelo menos um mod da Workshop.'); return; }
+    workshopInstalling = true;
+    try {
+      const result = await api<{message:string}>('/terraria/workshop/install', json({ids:[...workshopSelected]}));
+      setNotice(result.message || 'Mods da Workshop adicionados.');
+      workshopSelected = new Set();
+      await loadContent();
+    } catch(e) { fail(e, 'Não foi possível instalar os mods da Workshop.'); }
+    finally { workshopInstalling = false; }
+  }
+
   async function uploadTerrariaMod(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
@@ -1028,6 +1058,26 @@
       await loadServers();
     }
     switchingServer = false;
+  }
+
+  async function startParallelServer(server_dir:string) {
+    try {
+      await api('/servers/start', json({server_dir}));
+      notice = 'Servidor iniciado em paralelo. O servidor selecionado continua disponível.';
+      await loadServers();
+    } catch(e) {
+      fail(e, 'Não foi possível iniciar o servidor em paralelo.');
+    }
+  }
+
+  async function stopParallelServer(server_dir:string) {
+    try {
+      await api('/servers/stop', json({server_dir}));
+      notice = 'Solicitação de parada enviada ao servidor paralelo.';
+      await loadServers();
+    } catch(e) {
+      fail(e, 'Não foi possível parar o servidor paralelo.');
+    }
   }
 
   async function loadVersions() {
@@ -2161,12 +2211,23 @@
         {:else}
           <div class="server-browser-list">
             {#each serverProfiles as profile}
-              <button class="server-browser-card" class:active={profile.active} on:click={()=>{if (profile.status !== 'online') { switchServer(profile.server_dir); activeTab='overview'; }}} disabled={switchingServer || profile.status==='online'}>
+              <div class="server-browser-card" class:active={profile.active}>
                 <span class="server-browser-icon">{profile.kind === 'bedrock' ? '◆' : '◇'}</span>
                 <span class="server-browser-copy"><b>{profile.server_name}</b><small>{profile.kind === 'terraria' ? 'Terraria' : profile.kind === 'bedrock' ? 'Minecraft Bedrock' : 'Minecraft Java'} · {profile.version || 'versão não definida'}</small><small class="server-path">{profile.server_dir}</small></span>
-                <span class="server-browser-status"><em class:online={profile.status==='online'}>{profile.status==='online' ? 'ONLINE' : profile.active ? 'SELECIONADO' : 'OFFLINE'}</em>{#if profile.active}<small>Servidor atual</small>{/if}</span>
-                <span class="server-browser-arrow">›</span>
-              </button>
+                <span class="server-browser-status"><em class:online={profile.status==='online'}>{profile.status==='online' ? 'ONLINE' : profile.status==='stopping' ? 'PARANDO' : profile.active ? 'SELECIONADO' : 'OFFLINE'}</em>{#if profile.active}<small>Servidor atual</small>{/if}</span>
+                <span class="server-browser-actions">
+                  {#if profile.active}
+                    <button class="secondary" on:click={()=>activeTab='overview'}>ABRIR</button>
+                  {:else if profile.status==='online'}
+                    <button class="secondary" on:click={()=>stopParallelServer(profile.server_dir)}>PARAR</button>
+                  {:else if profile.status==='stopping'}
+                    <button class="secondary" disabled>PARANDO…</button>
+                  {:else}
+                    <button class="primary" on:click={()=>startParallelServer(profile.server_dir)}>INICIAR</button>
+                    <button class="secondary" on:click={()=>{switchServer(profile.server_dir); activeTab='overview';}} disabled={switchingServer}>ABRIR</button>
+                  {/if}
+                </span>
+              </div>
             {/each}
           </div>
         {/if}
@@ -2407,11 +2468,27 @@
         {#if contentSource==='curseforge' && contentKind==='datapacks'}
           <div class="inline-warning">O CurseForge não oferece datapacks. Troque para o Modrinth para gerenciar datapacks.</div>
         {/if}
-        {:else}
+          {:else}
           <div class="terraria-workshop-banner">
             <b>Steam Workshop do tModLoader</b>
             <span>Os mods são publicados e sincronizados pela Steam. Para servidor dedicado, envie o arquivo <code>.tmod</code> ou use um modpack com <code>install.txt</code> e <code>enabled.json</code>.</span>
             <button class="secondary" on:click={openTerrariaWorkshop}>ABRIR LOJA DE MODS</button>
+            <div class="workshop-search-row">
+              <input bind:value={workshopQuery} on:keydown={(event)=>event.key==='Enter' && searchTerrariaWorkshop()} placeholder="Pesquisar mods na Workshop…" aria-label="Pesquisar mods Terraria na Steam Workshop" />
+              <button class="primary" on:click={searchTerrariaWorkshop} disabled={workshopLoading}>{workshopLoading ? 'PESQUISANDO…' : 'PESQUISAR'}</button>
+              <button class="secondary" on:click={installTerrariaWorkshop} disabled={workshopInstalling || workshopSelected.size===0}>{workshopInstalling ? 'INSTALANDO…' : `INSTALAR SELECIONADOS (${workshopSelected.size})`}</button>
+            </div>
+            {#if workshopResults.length}
+              <div class="workshop-results">
+                {#each workshopResults as item (item.id)}
+                  <label class="workshop-result" class:selected={workshopSelected.has(item.id)}>
+                    <input type="checkbox" checked={workshopSelected.has(item.id)} on:change={(event)=>{ const next = new Set(workshopSelected); (event.currentTarget as HTMLInputElement).checked ? next.add(item.id) : next.delete(item.id); workshopSelected = next; }} />
+                    {#if item.preview_url}<img src={item.preview_url} alt="" loading="lazy" />{/if}
+                    <span><b>{item.title}</b><small>{item.description || 'Sem descrição disponível.'}</small><code>{item.id}</code></span>
+                  </label>
+                {/each}
+              </div>
+            {/if}
           </div>
         {/if}
 
