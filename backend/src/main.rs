@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.25";
+const APP_VERSION: &str = "0.10.26";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4308,7 +4308,7 @@ async fn start_parallel(
     }
     let is_terraria = profile.kind == "terraria";
     #[cfg(windows)]
-    if is_terraria {
+    if is_terraria && profile.loader == "terraria-tmodloader" {
         let pty = spawn_terraria_pty(&dir, &launch).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -4560,7 +4560,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     let mut cmd;
     let is_terraria = i.cfg.kind == "terraria";
     #[cfg(windows)]
-    if is_terraria {
+    if is_terraria && i.cfg.loader == "terraria-tmodloader" {
         let pty = spawn_terraria_pty(&dir, &launch).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
