@@ -100,6 +100,21 @@ jobs:
         working-directory: desktop
         run: cargo build --release --locked
 
+      - name: Download XNA Framework 4.0 (Windows)
+        if: matrix.name == 'windows-x86_64'
+        shell: bash
+        run: |
+          set -e
+          curl --fail --location --retry 5 --retry-delay 5 --connect-timeout 30 --max-time 300 \
+            -o xnafx40_redist.msi \
+            "https://download.microsoft.com/download/a/c/2/ac2c903b-e6e8-42c2-9fd7-bebac362a930/xnafx40_redist.msi"
+          SIZE=$(stat -c%s xnafx40_redist.msi 2>/dev/null || echo 0)
+          echo "Tamanho do instalador XNA: $SIZE bytes"
+          if [ "$SIZE" -lt 5000000 ]; then
+            echo "ERRO: instalador XNA inválido ou incompleto"
+            exit 1
+          fi
+
       - name: Assemble package
         shell: bash
         run: |
@@ -111,6 +126,10 @@ jobs:
           cp -r frontend/dist/. "$ROOT/frontend/dist/"
           cp README.md "$ROOT/"
           cp -r packaging "$ROOT/"
+          if [ "${{ matrix.name }}" = "windows-x86_64" ]; then
+            cp xnafx40_redist.msi "$ROOT/"
+            printf 'Execute xnafx40_redist.msi se o Terraria mostrar o erro 0xc0000142.\n' > "$ROOT/INSTALAR_TERRARIA.txt"
+          fi
           printf 'Execute shadowpainel-desktop para abrir a janela própria do ShadowPainel.\nO núcleo Rust é iniciado automaticamente; não é necessário abrir o navegador.\n' > "$ROOT/EXECUTAR.txt"
           if [ "${{ matrix.archive }}" = "zip" ]; then
             7z a "${ROOT}.zip" "$ROOT" >/dev/null
@@ -297,6 +316,11 @@ jobs:
                   LogoFile="$(var.SourceDir)\shadowpainel.ico" />
               </BootstrapperApplicationRef>
               <Chain>
+                <MsiPackage Id="XnaFramework40"
+                            SourceFile="xnafx40_redist.msi"
+                            Compressed="yes"
+                            Vital="yes"
+                            DisplayInternalUI="no" />
                 <ExePackage Id="WebView2"
                             SourceFile="MicrosoftEdgeWebView2Setup.exe"
                             Compressed="yes"
@@ -332,7 +356,7 @@ jobs:
           candle -arch x64 -dProductVersion="${PKG_VERSION}.0" -dSourceDir="$ROOT" bundle.wxs -ext WixBalExtension -ext WixUtilExtension
           light -ext WixBalExtension -ext WixUtilExtension bundle.wixobj -out "${ROOT}.exe"
 
-          rm -f installer.wxs files.wxs installer.wixobj files.wixobj bundle.wxs bundle.wixobj ShadowPainel.msi MicrosoftEdgeWebView2Setup.exe
+          rm -f installer.wxs files.wxs installer.wixobj files.wixobj bundle.wxs bundle.wixobj ShadowPainel.msi MicrosoftEdgeWebView2Setup.exe xnafx40_redist.msi
           rm -rf "$ROOT"
 
       - name: Upload package

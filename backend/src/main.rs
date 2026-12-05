@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.24";
+const APP_VERSION: &str = "0.10.25";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4197,6 +4197,9 @@ async fn wait_terraria_pty(
     .await;
     let mut i = app.0.lock().await;
     let message = match result {
+        Ok(Ok(status)) if status.exit_code() == 0xc0000142 => {
+            "Terraria não conseguiu inicializar (0xc0000142). Instale o Microsoft XNA Framework 4.0 e tente novamente.".into()
+        }
         Ok(Ok(status)) => format!("Servidor Terraria encerrado ({status:?})."),
         Ok(Err(error)) => format!("Erro ao aguardar o Terraria: {error}"),
         Err(error) => format!("Erro na tarefa do Terraria: {error}"),
