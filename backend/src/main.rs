@@ -13,10 +13,16 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Local, Utc};
 use futures_util::StreamExt;
 use md5::compute as md5_digest;
+#[cfg(windows)]
+use portable_pty::{native_pty_system, Child as PtyChild, CommandBuilder, PtySize};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::io::Write as StdWrite;
+#[cfg(windows)]
+use std::sync::Mutex as StdMutex;
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -28,6 +34,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 use sysinfo::{Disks, Pid, ProcessesToUpdate, System};
+#[cfg(windows)]
+use tokio::sync::mpsc;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
@@ -1999,10 +2007,16 @@ struct LogLine {
     kind: String,
 }
 
+enum ProcessInput {
+    Pipe(ChildStdin),
+    #[cfg(windows)]
+    Pty(Arc<StdMutex<Box<dyn StdWrite + Send>>>),
+}
+
 struct ParallelProcess {
     status: Status,
     pid: Option<u32>,
-    stdin: Option<ChildStdin>,
+    stdin: Option<ProcessInput>,
     kill_tx: Option<oneshot::Sender<()>>,
     players: u32,
     started: Option<DateTime<Utc>>,
@@ -2022,7 +2036,7 @@ struct Inner {
     players: u32,
     started: Option<DateTime<Utc>>,
     pid: Option<u32>,
-    stdin: Option<ChildStdin>,
+    stdin: Option<ProcessInput>,
     kill_tx: Option<oneshot::Sender<()>>,
     parallel: HashMap<String, ParallelProcess>,
     installing: bool,
@@ -2906,16 +2920,33 @@ async fn wait_child(
     }
 }
 
-async fn send_stdin(stdin: &mut ChildStdin, line: &str) -> Result<(), String> {
+async fn send_stdin(stdin: &mut ProcessInput, line: &str) -> Result<(), String> {
     let ending = if cfg!(windows) { "\r\n" } else { "\n" };
-    stdin
-        .write_all(format!("{line}{ending}").as_bytes())
-        .await
-        .map_err(|e| format!("falha ao escrever no stdin: {e}"))?;
-    stdin
-        .flush()
-        .await
-        .map_err(|e| format!("falha ao liberar stdin: {e}"))
+    let bytes = format!("{line}{ending}");
+    match stdin {
+        ProcessInput::Pipe(stdin) => {
+            stdin
+                .write_all(bytes.as_bytes())
+                .await
+                .map_err(|e| format!("falha ao escrever no stdin: {e}"))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|e| format!("falha ao liberar stdin: {e}"))
+        }
+        #[cfg(windows)]
+        ProcessInput::Pty(writer) => {
+            let mut writer = writer
+                .lock()
+                .map_err(|_| "writer do ConPTY ficou indisponível".to_string())?;
+            writer
+                .write_all(bytes.as_bytes())
+                .map_err(|e| format!("falha ao escrever no ConPTY: {e}"))?;
+            writer
+                .flush()
+                .map_err(|e| format!("falha ao liberar o ConPTY: {e}"))
+        }
+    }
 }
 
 async fn send_line(i: &mut Inner, line: &str) -> Result<(), String> {
@@ -3925,7 +3956,6 @@ async fn import_server_export(
 
 #[cfg(windows)]
 fn hide_console_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
     command.creation_flags(0x08000000);
 }
 
@@ -4040,6 +4070,152 @@ async fn java_for_profile(profile: &Config) -> Result<String, ApiErr> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+#[cfg(windows)]
+struct TerrariaPtyProcess {
+    child: Box<dyn PtyChild + Send>,
+    reader: Box<dyn Read + Send>,
+    input: ProcessInput,
+    pid: Option<u32>,
+}
+
+#[cfg(windows)]
+fn spawn_terraria_pty(dir: &Path, launch: &Launch) -> Result<TerrariaPtyProcess, String> {
+    let Launch::Native(native) = launch else {
+        return Err("Launcher Terraria inválido para ConPTY.".into());
+    };
+    let mut command = if native.to_ascii_lowercase().ends_with(".bat") {
+        let mut command = CommandBuilder::new("cmd.exe");
+        command.args(["/D", "/S", "/C", native]);
+        command
+    } else {
+        CommandBuilder::new(dir.join(native))
+    };
+    command.cwd(dir);
+    let pty = native_pty_system();
+    let pair = pty
+        .openpty(PtySize {
+            rows: 40,
+            cols: 160,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| format!("falha ao criar ConPTY: {e}"))?;
+    let child = pair
+        .slave
+        .spawn_command(command)
+        .map_err(|e| format!("falha ao iniciar Terraria no ConPTY: {e}"))?;
+    let pid = child.process_id();
+    let reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| format!("falha ao abrir leitura do ConPTY: {e}"))?;
+    let writer = pair
+        .master
+        .take_writer()
+        .map_err(|e| format!("falha ao abrir escrita do ConPTY: {e}"))?;
+    Ok(TerrariaPtyProcess {
+        child,
+        reader,
+        input: ProcessInput::Pty(Arc::new(StdMutex::new(writer))),
+        pid,
+    })
+}
+
+#[cfg(windows)]
+async fn pump_terraria_pty(app: AppState, server_dir: String, mut reader: Box<dyn Read + Send>) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::task::spawn_blocking(move || {
+        let mut bytes = [0_u8; 4096];
+        loop {
+            match reader.read(&mut bytes) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    if tx.send(bytes[..count].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut pending = String::new();
+    loop {
+        let next = if pending.is_empty() {
+            rx.recv().await
+        } else {
+            match tokio::time::timeout(Duration::from_millis(120), rx.recv()).await {
+                Ok(value) => value,
+                Err(_) => {
+                    let partial = std::mem::take(&mut pending);
+                    let mut i = app.0.lock().await;
+                    push_process_line(&mut i, &server_dir, partial);
+                    continue;
+                }
+            }
+        };
+        let Some(bytes) = next else { break };
+        pending.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(index) = pending.find('\n') {
+            let line = pending[..index].trim_end_matches('\r').to_owned();
+            pending.drain(..=index);
+            let mut i = app.0.lock().await;
+            push_process_line(&mut i, &server_dir, line);
+        }
+    }
+    if !pending.is_empty() {
+        let mut i = app.0.lock().await;
+        push_process_line(
+            &mut i,
+            &server_dir,
+            pending.trim_end_matches('\r').to_owned(),
+        );
+    }
+}
+
+#[cfg(windows)]
+async fn wait_terraria_pty(
+    app: AppState,
+    server_dir: String,
+    mut child: Box<dyn PtyChild + Send>,
+    kill_rx: oneshot::Receiver<()>,
+) {
+    let (kill_tx, kill_request_rx) = std::sync::mpsc::channel();
+    tokio::spawn(async move {
+        if kill_rx.await.is_ok() {
+            let _ = kill_tx.send(());
+        }
+    });
+    let result = tokio::task::spawn_blocking(move || loop {
+        if kill_request_rx.try_recv().is_ok() {
+            let _ = child.kill();
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(error) => break Err(error),
+        }
+    })
+    .await;
+    let mut i = app.0.lock().await;
+    let message = match result {
+        Ok(Ok(status)) => format!("Servidor Terraria encerrado ({status:?})."),
+        Ok(Err(error)) => format!("Erro ao aguardar o Terraria: {error}"),
+        Err(error) => format!("Erro na tarefa do Terraria: {error}"),
+    };
+    if i.cfg.server_dir == server_dir {
+        i.status = Status::Offline;
+        i.pid = None;
+        i.stdin = None;
+        i.kill_tx = None;
+        i.players = 0;
+        i.started = None;
+        i.e4all_link = None;
+        i.push(message, "warning");
+    } else {
+        i.parallel.remove(&server_dir);
+        push_parallel_log(&mut i, &server_dir, message);
+    }
+}
+
 fn push_parallel_log(i: &mut Inner, server_dir: &str, text: String) {
     let logs = i.logs_by_server.entry(server_dir.to_owned()).or_default();
     if logs.len() >= MAX_LOGS {
@@ -4128,6 +4304,52 @@ async fn start_parallel(
         ));
     }
     let is_terraria = profile.kind == "terraria";
+    #[cfg(windows)]
+    if is_terraria {
+        let pty = spawn_terraria_pty(&dir, &launch).map_err(|error| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Falha ao iniciar Terraria com ConPTY: {error}"),
+            )
+        })?;
+        let target = profile.server_dir.clone();
+        let launch_name = match &launch {
+            Launch::Native(native) => native.clone(),
+            _ => "TerrariaServer".into(),
+        };
+        let (tx, rx) = oneshot::channel();
+        let pid = pty.pid;
+        {
+            let mut i = app.0.lock().await;
+            i.parallel.insert(
+                target.clone(),
+                ParallelProcess {
+                    status: Status::Online,
+                    pid,
+                    stdin: Some(pty.input),
+                    kill_tx: Some(tx),
+                    players: 0,
+                    started: Some(Utc::now()),
+                    e4all_link: None,
+                },
+            );
+            push_parallel_log(
+                &mut i,
+                &target,
+                format!("Iniciando Terraria em ConPTY com {launch_name}."),
+            );
+        }
+        tokio::spawn(pump_terraria_pty(app.clone(), target.clone(), pty.reader));
+        tokio::spawn(wait_terraria_pty(
+            app.clone(),
+            target.clone(),
+            pty.child,
+            rx,
+        ));
+        return Ok(Json(
+            json!({"ok": true, "server_dir": target, "status": "online"}),
+        ));
+    }
     let java_path = if is_terraria {
         String::new()
     } else {
@@ -4179,7 +4401,7 @@ async fn start_parallel(
             format!("Falha ao iniciar servidor secundário com {launch_name}: {error}"),
         )
     })?;
-    let stdin = child.stdin.take();
+    let stdin = child.stdin.take().map(ProcessInput::Pipe);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (tx, rx) = oneshot::channel();
@@ -4334,6 +4556,35 @@ async fn start(State(app): State<AppState>) -> ApiResult {
 
     let mut cmd;
     let is_terraria = i.cfg.kind == "terraria";
+    #[cfg(windows)]
+    if is_terraria {
+        let pty = spawn_terraria_pty(&dir, &launch).map_err(|error| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Falha ao iniciar Terraria com ConPTY: {error}"),
+            )
+        })?;
+        let target = i.cfg.server_dir.clone();
+        let launch_name = match &launch {
+            Launch::Native(native) => native.clone(),
+            _ => "TerrariaServer".into(),
+        };
+        let (tx, rx) = oneshot::channel();
+        i.pid = pty.pid;
+        i.stdin = Some(pty.input);
+        i.kill_tx = Some(tx);
+        i.status = Status::Online;
+        i.started = Some(Utc::now());
+        i.players = 0;
+        i.e4all_link = None;
+        i.push(
+            format!("Iniciando Terraria com ConPTY e {launch_name}"),
+            "success",
+        );
+        tokio::spawn(pump_terraria_pty(app.clone(), target.clone(), pty.reader));
+        tokio::spawn(wait_terraria_pty(app.clone(), target, pty.child, rx));
+        return Ok(Json(view(&mut i)));
+    }
     if is_terraria {
         cmd = match launch.clone() {
             Launch::Native(ref native) if cfg!(windows) && native.ends_with(".bat") => {
@@ -4388,7 +4639,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     })?;
 
     i.pid = child.id();
-    i.stdin = child.stdin.take();
+    i.stdin = child.stdin.take().map(ProcessInput::Pipe);
     if let Some(o) = child.stdout.take() {
         tokio::spawn(pump(app.clone(), target.clone(), o));
     }

@@ -26,6 +26,9 @@ qrcodegen = "1.8"
 sha2 = "0.10"
 md5 = "0.7"
 
+[target.'cfg(windows)'.dependencies]
+portable-pty = "0.9"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
