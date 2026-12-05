@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.30";
+const APP_VERSION: &str = "0.10.31";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4173,7 +4173,11 @@ async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
             "$p = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList @('/i', '{}', '/passive', '/norestart') -Wait -PassThru; exit $p.ExitCode",
             installer_text
         );
-        let encoded = BASE64.encode(script.encode_utf16().flat_map(|value| value.to_le_bytes()));
+        let script_bytes = script
+            .encode_utf16()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<u8>>();
+        let encoded = BASE64.encode(script_bytes);
         let elevated = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
             .status()
