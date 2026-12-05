@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.26";
+const APP_VERSION: &str = "0.10.27";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4071,6 +4071,54 @@ async fn java_for_profile(profile: &Config) -> Result<String, ApiErr> {
 }
 
 #[cfg(windows)]
+fn xna_assembly_installed() -> bool {
+    let windows = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    [
+        windows.join(r"assembly\GAC_32\Microsoft.Xna.Framework\v4.0_4.0.0.0__6d5c3888ef60e27d\Microsoft.Xna.Framework.dll"),
+        windows.join(r"assembly\GAC_MSIL\Microsoft.Xna.Framework\v4.0_4.0.0.0__6d5c3888ef60e27d\Microsoft.Xna.Framework.dll"),
+        PathBuf::from(r"C:\Program Files (x86)\Microsoft XNA\XNA Game Studio\v4.0\References\Windows\x86\Microsoft.Xna.Framework.dll"),
+    ]
+    .iter()
+    .any(|path| path.is_file())
+}
+
+#[cfg(windows)]
+fn bundled_xna_installer() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    executable
+        .ancestors()
+        .map(|directory| directory.join("xnafx40_redist.msi"))
+        .find(|path| path.is_file())
+}
+
+#[cfg(windows)]
+async fn ensure_terraria_xna() -> Result<(), String> {
+    if xna_assembly_installed() {
+        return Ok(());
+    }
+    let installer = bundled_xna_installer().ok_or_else(|| {
+        "O Terraria precisa do Microsoft XNA Framework 4.0. O arquivo xnafx40_redist.msi não foi encontrado junto do ShadowPainel.".to_string()
+    })?;
+    let status = tokio::process::Command::new("msiexec.exe")
+        .args(["/i"])
+        .arg(&installer)
+        .args(["/passive", "/norestart"])
+        .status()
+        .await
+        .map_err(|error| format!("não foi possível executar o instalador XNA: {error}"))?;
+    let code = status.code().unwrap_or_default();
+    if !status.success() && code != 3010 {
+        return Err(format!(
+            "o instalador XNA terminou com o código {code}; execute {} como administrador e tente novamente",
+            installer.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 struct TerrariaPtyProcess {
     child: Box<dyn PtyChild + Send>,
     reader: Box<dyn Read + Send>,
@@ -4307,6 +4355,15 @@ async fn start_parallel(
         ));
     }
     let is_terraria = profile.kind == "terraria";
+    #[cfg(windows)]
+    if is_terraria && profile.loader == "terraria-vanilla" {
+        ensure_terraria_xna().await.map_err(|error| {
+            err(
+                StatusCode::PRECONDITION_FAILED,
+                format!("Não foi possível preparar o Terraria: {error}"),
+            )
+        })?;
+    }
     #[cfg(windows)]
     if is_terraria && profile.loader == "terraria-tmodloader" {
         let pty = spawn_terraria_pty(&dir, &launch).map_err(|error| {
@@ -4555,6 +4612,15 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             StatusCode::BAD_REQUEST,
             "Aceite a EULA antes de iniciar.",
         ));
+    }
+    #[cfg(windows)]
+    if i.cfg.kind == "terraria" && i.cfg.loader == "terraria-vanilla" {
+        ensure_terraria_xna().await.map_err(|error| {
+            err(
+                StatusCode::PRECONDITION_FAILED,
+                format!("Não foi possível preparar o Terraria: {error}"),
+            )
+        })?;
     }
 
     let mut cmd;
