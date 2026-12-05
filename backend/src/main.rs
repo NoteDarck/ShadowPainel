@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.36";
+const APP_VERSION: &str = "0.10.37";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -1071,6 +1071,37 @@ fn terraria_native_candidates() -> &'static [&'static str] {
     } else {
         &[]
     }
+}
+
+fn prepare_terraria_server_config(dir: &Path) -> Result<PathBuf, String> {
+    let worlds_dir = dir.join("Worlds");
+    fs::create_dir_all(&worlds_dir)
+        .map_err(|error| format!("não foi possível criar a pasta de mundos: {error}"))?;
+    let world = fs::read_dir(&worlds_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "wld"));
+    let world_path = world.unwrap_or_else(|| worlds_dir.join("ShadowPainel.wld"));
+    let world_name = world_path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("ShadowPainel");
+    let mut config = format!(
+        "world={}\nworldname={}\nmaxplayers=8\nport=7777\n",
+        world_path.display(),
+        world_name
+    );
+    if !world_path.is_file() {
+        config.push_str("autocreate=1\ndifficulty=0\nsize=2\n");
+    }
+    let config_path = dir.join(".shadowpainel-terraria-server.conf");
+    fs::write(&config_path, config)
+        .map_err(|error| format!("não foi possível gravar a configuração do Terraria: {error}"))?;
+    Ok(config_path)
 }
 
 fn terraria_launcher_error(loader: &str) -> String {
@@ -4559,6 +4590,15 @@ async fn start_parallel(
         command
     };
     cmd.current_dir(&dir);
+    if is_terraria && profile.loader == "terraria-vanilla" {
+        let config = prepare_terraria_server_config(&dir).map_err(|error| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Falha ao preparar a configuração automática do Terraria: {error}"),
+            )
+        })?;
+        cmd.arg("-config").arg(config);
+    }
     let launch_name = match launch {
         Launch::Jar(jar) => {
             cmd.args(["-jar", &jar, "nogui"]);
@@ -4795,6 +4835,15 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         cmd.current_dir(&dir)
             .arg(format!("-Xmx{}G", i.cfg.memory_limit_gb))
             .arg("-Dfile.encoding=UTF-8");
+    }
+    if is_terraria && i.cfg.loader == "terraria-vanilla" {
+        let config = prepare_terraria_server_config(&dir).map_err(|error| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Falha ao preparar a configuração automática do Terraria: {error}"),
+            )
+        })?;
+        cmd.arg("-config").arg(config);
     }
     let launch_name = match launch {
         Launch::Jar(jar) => {
