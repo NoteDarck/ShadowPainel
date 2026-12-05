@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.33";
+const APP_VERSION: &str = "0.10.34";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -2921,10 +2921,10 @@ async fn wait_child(
 }
 
 async fn send_stdin(stdin: &mut ProcessInput, line: &str) -> Result<(), String> {
-    let ending = if cfg!(windows) { "\r\n" } else { "\n" };
-    let bytes = format!("{line}{ending}");
     match stdin {
         ProcessInput::Pipe(stdin) => {
+            let ending = if cfg!(windows) { "\r\n" } else { "\n" };
+            let bytes = format!("{line}{ending}");
             stdin
                 .write_all(bytes.as_bytes())
                 .await
@@ -2936,6 +2936,10 @@ async fn send_stdin(stdin: &mut ProcessInput, line: &str) -> Result<(), String> 
         }
         #[cfg(windows)]
         ProcessInput::Pty(writer) => {
+            // ConPTY recebe o retorno de carro como a tecla Enter. Enviar
+            // CRLF aqui pode deixar o Terraria ecoando a entrada (por
+            // exemplo, "> n") sem concluir a pergunta interativa.
+            let bytes = format!("{line}\r");
             let mut writer = writer
                 .lock()
                 .map_err(|_| "writer do ConPTY ficou indisponível".to_string())?;
@@ -4716,7 +4720,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     let mut cmd;
     let is_terraria = i.cfg.kind == "terraria";
     #[cfg(windows)]
-    if is_terraria && i.cfg.loader == "terraria-tmodloader" {
+    if is_terraria {
         let pty = spawn_terraria_pty(&dir, &launch).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
