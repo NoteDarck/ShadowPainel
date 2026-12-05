@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.37";
+const APP_VERSION: &str = "0.10.38";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -3997,6 +3997,13 @@ fn hide_console_window(command: &mut Command) {
     command.creation_flags(0x08000000);
 }
 
+#[cfg(windows)]
+fn show_console_window(command: &mut Command) {
+    // CREATE_NEW_CONSOLE: o Terraria recebe stdin/stdout diretamente do
+    // console nativo do Windows, sem passar pelo campo de texto do painel.
+    command.creation_flags(0x00000010);
+}
+
 #[cfg(not(windows))]
 fn hide_console_window(_command: &mut Command) {}
 
@@ -4836,7 +4843,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             .arg(format!("-Xmx{}G", i.cfg.memory_limit_gb))
             .arg("-Dfile.encoding=UTF-8");
     }
-    if is_terraria && i.cfg.loader == "terraria-vanilla" {
+    if is_terraria && i.cfg.loader == "terraria-vanilla" && !cfg!(windows) {
         let config = prepare_terraria_server_config(&dir).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -4857,11 +4864,22 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         Launch::Native(native) => native,
     };
 
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    hide_console_window(&mut cmd);
+    let native_terraria_console =
+        cfg!(windows) && is_terraria && i.cfg.loader == "terraria-vanilla";
+    if native_terraria_console {
+        #[cfg(windows)]
+        show_console_window(&mut cmd);
+        cmd.stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true);
+    } else {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        hide_console_window(&mut cmd);
+    }
 
     let target = i.cfg.server_dir.clone();
     let mut child = cmd.spawn().map_err(|e| {
@@ -4890,7 +4908,14 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     i.started = Some(Utc::now());
     i.players = 0;
     i.e4all_link = None;
-    i.push(format!("Iniciando servidor com {launch_name}"), "success");
+    if native_terraria_console {
+        i.push(
+            format!("Iniciando Terraria em um terminal do Windows com {launch_name}."),
+            "success",
+        );
+    } else {
+        i.push(format!("Iniciando servidor com {launch_name}"), "success");
+    }
     tokio::spawn(wait_child(app.clone(), target, child, rx));
     Ok(Json(view(&mut i)))
 }
