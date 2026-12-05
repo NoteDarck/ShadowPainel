@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.31";
+const APP_VERSION: &str = "0.10.32";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4152,8 +4152,12 @@ fn bundled_xna_installer() -> Option<PathBuf> {
 
 #[cfg(windows)]
 async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
-    if xna_local_runtime_installed(dir) {
-        return Ok(());
+    // Não basta verificar se os arquivos existem na pasta do Terraria: uma
+    // tentativa anterior pode ter deixado DLLs antigas, incompletas ou de
+    // outra versão. Sempre que o runtime já estiver no GAC, reencaminhamos
+    // as cópias oficiais para o diretório do executável antes de iniciar.
+    if xna_assembly_installed() {
+        return stage_xna_runtime(dir);
     }
     let installer = bundled_xna_installer().ok_or_else(|| {
         "O Terraria precisa do Microsoft XNA Framework 4.0. O arquivo xnafx40_redist.msi não foi encontrado junto do ShadowPainel.".to_string()
