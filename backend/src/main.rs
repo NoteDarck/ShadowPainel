@@ -29,7 +29,7 @@ use std::{
 };
 use sysinfo::{Disks, Pid, ProcessesToUpdate, System};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
     process::{Child, ChildStdin, Command},
     sync::{oneshot, Mutex, Semaphore},
@@ -2798,38 +2798,76 @@ fn log_kind(line: &str) -> &'static str {
     }
 }
 
-async fn pump<R: AsyncRead + Unpin>(app: AppState, server_dir: String, reader: R) {
-    let mut lines = BufReader::new(reader).lines();
-    while let Ok(Some(raw_line)) = lines.next_line().await {
-        let line = strip_ansi(&raw_line);
-        let mut i = app.0.lock().await;
-        if i.cfg.server_dir == server_dir {
+fn push_process_line(i: &mut Inner, server_dir: &str, raw_line: String) {
+    let line = strip_ansi(&raw_line);
+    if i.cfg.server_dir == server_dir {
+        if line.contains(" joined the game") {
+            i.players += 1;
+        } else if line.contains(" left the game") {
+            i.players = i.players.saturating_sub(1);
+        }
+        if let Some(link) = extract_e4all_link(&line) {
+            i.e4all_link = Some(link);
+        } else if line.contains("e4all: relay session stopped") {
+            i.e4all_link = None;
+        }
+        i.push(line.clone(), log_kind(&line));
+    } else {
+        if let Some(process) = i.parallel.get_mut(server_dir) {
             if line.contains(" joined the game") {
-                i.players += 1;
+                process.players += 1;
             } else if line.contains(" left the game") {
-                i.players = i.players.saturating_sub(1);
+                process.players = process.players.saturating_sub(1);
             }
             if let Some(link) = extract_e4all_link(&line) {
-                i.e4all_link = Some(link);
+                process.e4all_link = Some(link);
             } else if line.contains("e4all: relay session stopped") {
-                i.e4all_link = None;
+                process.e4all_link = None;
             }
-            i.push(line.clone(), log_kind(&line));
-        } else {
-            if let Some(process) = i.parallel.get_mut(&server_dir) {
-                if line.contains(" joined the game") {
-                    process.players += 1;
-                } else if line.contains(" left the game") {
-                    process.players = process.players.saturating_sub(1);
-                }
-                if let Some(link) = extract_e4all_link(&line) {
-                    process.e4all_link = Some(link);
-                } else if line.contains("e4all: relay session stopped") {
-                    process.e4all_link = None;
-                }
-            }
-            push_parallel_log(&mut i, &server_dir, line);
         }
+        push_parallel_log(i, server_dir, line);
+    }
+}
+
+async fn pump<R: AsyncRead + Unpin>(app: AppState, server_dir: String, mut reader: R) {
+    let mut bytes = [0_u8; 4096];
+    let mut pending = String::new();
+    loop {
+        let read = if pending.is_empty() {
+            reader.read(&mut bytes).await
+        } else {
+            match tokio::time::timeout(Duration::from_millis(120), reader.read(&mut bytes)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    let partial = std::mem::take(&mut pending);
+                    let mut i = app.0.lock().await;
+                    push_process_line(&mut i, &server_dir, partial);
+                    continue;
+                }
+            }
+        };
+        let count = match read {
+            Ok(count) => count,
+            Err(_) => break,
+        };
+        if count == 0 {
+            break;
+        }
+        pending.push_str(&String::from_utf8_lossy(&bytes[..count]));
+        while let Some(index) = pending.find('\n') {
+            let line = pending[..index].trim_end_matches('\r').to_owned();
+            pending.drain(..=index);
+            let mut i = app.0.lock().await;
+            push_process_line(&mut i, &server_dir, line);
+        }
+    }
+    if !pending.is_empty() {
+        let mut i = app.0.lock().await;
+        push_process_line(
+            &mut i,
+            &server_dir,
+            pending.trim_end_matches('\r').to_owned(),
+        );
     }
 }
 
@@ -4015,19 +4053,7 @@ fn push_parallel_log(i: &mut Inner, server_dir: &str, text: String) {
 }
 
 async fn pump_parallel<R: AsyncRead + Unpin>(app: AppState, server_dir: String, reader: R) {
-    let mut lines = BufReader::new(reader).lines();
-    while let Ok(Some(raw_line)) = lines.next_line().await {
-        let line = strip_ansi(&raw_line);
-        let mut i = app.0.lock().await;
-        if let Some(process) = i.parallel.get_mut(&server_dir) {
-            if line.contains(" joined the game") {
-                process.players += 1;
-            } else if line.contains(" left the game") {
-                process.players = process.players.saturating_sub(1);
-            }
-        }
-        push_parallel_log(&mut i, &server_dir, line);
-    }
+    pump(app, server_dir, reader).await;
 }
 
 async fn wait_parallel(
