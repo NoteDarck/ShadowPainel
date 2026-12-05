@@ -215,6 +215,10 @@ jobs:
           cp -r frontend/dist/. "$ROOT/frontend/dist/"
           cp README.md "$ROOT/"
           cp packaging/shadowpainel.ico "$ROOT/"
+          # O núcleo também pode precisar executar o MSI depois que o
+          # instalador principal terminar. Inclua-o na pasta instalada,
+          # além de mantê-lo embutido no Burn Bundle.
+          cp xnafx40_redist.msi "$ROOT/"
 
           # ---------- MSI (silencioso, sem UI) ----------
           cat > installer.wxs <<'EOF'

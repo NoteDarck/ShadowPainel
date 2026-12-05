@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.32";
+const APP_VERSION: &str = "0.10.33";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4144,10 +4144,12 @@ fn stage_xna_runtime(dir: &Path) -> Result<(), String> {
 #[cfg(windows)]
 fn bundled_xna_installer() -> Option<PathBuf> {
     let executable = std::env::current_exe().ok()?;
-    executable
-        .ancestors()
-        .map(|directory| directory.join("xnafx40_redist.msi"))
-        .find(|path| path.is_file())
+    let mut candidates = Vec::new();
+    for directory in executable.ancestors() {
+        candidates.push(directory.join("xnafx40_redist.msi"));
+        candidates.push(directory.join("resources").join("xnafx40_redist.msi"));
+    }
+    candidates.into_iter().find(|path| path.is_file())
 }
 
 #[cfg(windows)]
