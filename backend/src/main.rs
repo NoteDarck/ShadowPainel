@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.34";
+const APP_VERSION: &str = "0.10.35";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4118,6 +4118,18 @@ fn xna_assembly_installed() -> bool {
 }
 
 #[cfg(windows)]
+fn xna_native_runtime_installed() -> bool {
+    let windows = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let syswow64 = windows.join("SysWOW64");
+    let xact_installed = ["xactengine3_7.dll", "xactengine3_6.dll"]
+        .iter()
+        .any(|file| syswow64.join(file).is_file());
+    xact_installed && syswow64.join("xinput1_3.dll").is_file()
+}
+
+#[cfg(windows)]
 fn xna_local_runtime_installed(dir: &Path) -> bool {
     XNA_CORE_ASSEMBLIES
         .iter()
@@ -4162,26 +4174,31 @@ async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
     // tentativa anterior pode ter deixado DLLs antigas, incompletas ou de
     // outra versão. Sempre que o runtime já estiver no GAC, reencaminhamos
     // as cópias oficiais para o diretório do executável antes de iniciar.
-    if xna_assembly_installed() {
+    if xna_assembly_installed() && xna_native_runtime_installed() {
         return stage_xna_runtime(dir);
     }
     let installer = bundled_xna_installer().ok_or_else(|| {
         "O Terraria precisa do Microsoft XNA Framework 4.0. O arquivo xnafx40_redist.msi não foi encontrado junto do ShadowPainel.".to_string()
     })?;
 
+    let repair = xna_assembly_installed();
+    let install_switch = if repair { "/fa" } else { "/i" };
     let status = Command::new("msiexec.exe")
-        .args(["/i"])
+        .args([install_switch])
         .arg(&installer)
         .args(["/passive", "/norestart"])
         .status()
         .await
         .map_err(|error| format!("não foi possível executar o instalador XNA: {error}"))?;
     let code = status.code().unwrap_or_default();
-    if (!status.success() && code != 3010) || !xna_assembly_installed() {
+    if (!status.success() && code != 3010)
+        || !xna_assembly_installed()
+        || !xna_native_runtime_installed()
+    {
         let installer_text = installer.to_string_lossy().replace('\'', "''");
         let script = format!(
-            "$p = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList @('/i', '{}', '/passive', '/norestart') -Wait -PassThru; exit $p.ExitCode",
-            installer_text
+            "$p = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList @('{}', '{}', '/passive', '/norestart') -Wait -PassThru; exit $p.ExitCode",
+            install_switch, installer_text
         );
         let script_bytes = script
             .encode_utf16()
@@ -4206,6 +4223,12 @@ async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
     if !xna_assembly_installed() {
         return Err(
             "o instalador XNA terminou, mas Microsoft.Xna.Framework.dll não foi encontrado. "
+                .to_string(),
+        );
+    }
+    if !xna_native_runtime_installed() {
+        return Err(
+            "o XNA gerenciado foi encontrado, mas o runtime nativo (XACT/XInput) não foi instalado; execute o ShadowPainel como administrador e tente novamente."
                 .to_string(),
         );
     }

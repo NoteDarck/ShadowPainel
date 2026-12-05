@@ -107,7 +107,7 @@ jobs:
           set -e
           curl --fail --location --retry 5 --retry-delay 5 --connect-timeout 30 --max-time 300 \
             -o xnafx40_redist.msi \
-            "https://download.microsoft.com/download/a/c/2/ac2c903b-e6e8-42c2-9fd7-bebac362a930/xnafx40_redist.msi"
+            "https://download.microsoft.com/download/5/3/a/53a804c8-ec78-43cd-a0f0-2fb4d45603d3/xnafx40_redist.msi"
           SIZE=$(stat -c%s xnafx40_redist.msi 2>/dev/null || echo 0)
           echo "Tamanho do instalador XNA: $SIZE bytes"
           if [ "$SIZE" -lt 5000000 ]; then
