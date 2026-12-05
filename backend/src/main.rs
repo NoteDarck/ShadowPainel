@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.35";
+const APP_VERSION: &str = "0.10.36";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -2923,7 +2923,10 @@ async fn wait_child(
 async fn send_stdin(stdin: &mut ProcessInput, line: &str) -> Result<(), String> {
     match stdin {
         ProcessInput::Pipe(stdin) => {
-            let ending = if cfg!(windows) { "\r\n" } else { "\n" };
+            // Terraria vanilla lê a entrada redirecionada como fluxo de
+            // texto. LF funciona no ReadLine do .NET e evita que o CR seja
+            // interpretado como uma tecla separada pelo launcher antigo.
+            let ending = "\n";
             let bytes = format!("{line}{ending}");
             stdin
                 .write_all(bytes.as_bytes())
@@ -4743,7 +4746,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     let mut cmd;
     let is_terraria = i.cfg.kind == "terraria";
     #[cfg(windows)]
-    if is_terraria {
+    if is_terraria && i.cfg.loader == "terraria-tmodloader" {
         let pty = spawn_terraria_pty(&dir, &launch).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
