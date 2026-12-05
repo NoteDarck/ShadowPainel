@@ -290,6 +290,7 @@ jobs:
                     UpgradeCode="B7C3E9A1-4F2D-4E8A-9C5B-1A3D7F2E6B8C"
                     IconSourceFile="$(var.SourceDir)\shadowpainel.ico"
                     SplashScreenSourceFile="$(var.SourceDir)\shadowpainel.ico">
+              <RelatedBundle Id="B7C3E9A1-4F2D-4E8A-9C5B-1A3D7F2E6B8C" Action="Upgrade" />
               <BootstrapperApplicationRef Id="WixStandardBootstrapperApplication.HyperlinkLicense">
                 <bal:WixStandardBootstrapperApplication
                   LicenseUrl=""

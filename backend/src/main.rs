@@ -38,7 +38,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.22";
+const APP_VERSION: &str = "0.10.23";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -5598,6 +5598,42 @@ async fn make_executable(path: &Path) {
 #[cfg(not(unix))]
 async fn make_executable(_path: &Path) {}
 
+#[cfg(target_os = "linux")]
+async fn linux_command_available(command: &str) -> bool {
+    let check = match command {
+        "gearlever" => "command -v gearlever >/dev/null 2>&1",
+        "flatpak" => "command -v flatpak >/dev/null 2>&1",
+        _ => return false,
+    };
+    Command::new("sh")
+        .args(["-c", check])
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn linux_command_available(_command: &str) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+async fn gearlever_installed() -> bool {
+    linux_command_available("flatpak").await
+        && Command::new("flatpak")
+            .args(["info", "it.mijorus.gearlever"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|status| status.success())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn gearlever_installed() -> bool {
+    false
+}
+
 async fn launch_update_installer(path: &Path) -> Result<(), ApiErr> {
     let is_appimage = path
         .extension()
@@ -5619,12 +5655,20 @@ async fn launch_update_installer(path: &Path) -> Result<(), ApiErr> {
         let mut command = Command::new("pkexec");
         command.args(["dpkg", "--install"]).arg(path);
         command
+    } else if is_appimage && linux_command_available("gearlever").await {
+        let mut command = Command::new("gearlever");
+        command.args(["--integrate"]).arg(path);
+        command
+    } else if is_appimage && gearlever_installed().await {
+        let mut command = Command::new("flatpak");
+        command.args(["run", "it.mijorus.gearlever", "--integrate"]);
+        command.arg(path);
+        command
     } else if is_appimage {
-        let mut command = Command::new(path);
-        command.current_dir(path.parent().unwrap_or_else(|| Path::new(".")));
-        // CachyOS/Arch pode não ter FUSE configurado. O runtime do AppImage
-        // consegue extrair e executar temporariamente sem montar o arquivo.
-        command.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+        // Deixe o desktop pedir/usar o aplicativo associado (por exemplo,
+        // Gear Lever) em vez de executar o AppImage diretamente.
+        let mut command = Command::new("xdg-open");
+        command.arg(path);
         command
     } else {
         let mut command = Command::new("xdg-open");
