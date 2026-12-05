@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.27";
+const APP_VERSION: &str = "0.10.28";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4075,10 +4075,18 @@ fn xna_assembly_installed() -> bool {
     let windows = std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    // Microsoft.Xna.Framework.dll usa este token. O token 6d5c3888ef60e27d
+    // pertence a outro assembly do XNA e fazia o painel reinstalar (ou pular
+    // incorretamente) o runtime mesmo quando o Terraria ainda não conseguia
+    // resolver Microsoft.Xna.Framework, Version=4.0.0.0.
+    let program_files_x86 = std::env::var_os("ProgramFiles(x86)")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
     [
-        windows.join(r"assembly\GAC_32\Microsoft.Xna.Framework\v4.0_4.0.0.0__6d5c3888ef60e27d\Microsoft.Xna.Framework.dll"),
-        windows.join(r"assembly\GAC_MSIL\Microsoft.Xna.Framework\v4.0_4.0.0.0__6d5c3888ef60e27d\Microsoft.Xna.Framework.dll"),
-        PathBuf::from(r"C:\Program Files (x86)\Microsoft XNA\XNA Game Studio\v4.0\References\Windows\x86\Microsoft.Xna.Framework.dll"),
+        windows.join(r"assembly\GAC_32\Microsoft.Xna.Framework\v4.0_4.0.0.0__842cf8be1de50553\Microsoft.Xna.Framework.dll"),
+        windows.join(r"assembly\GAC_MSIL\Microsoft.Xna.Framework\v4.0_4.0.0.0__842cf8be1de50553\Microsoft.Xna.Framework.dll"),
+        program_files_x86.join(r"Microsoft XNA\XNA Game Studio\v4.0\References\Windows\x86\Microsoft.Xna.Framework.dll"),
+        program_files_x86.join(r"Microsoft XNA\XNA Game Studio\v4.0\References\Windows\Microsoft.Xna.Framework.dll"),
     ]
     .iter()
     .any(|path| path.is_file())
@@ -4114,6 +4122,12 @@ async fn ensure_terraria_xna() -> Result<(), String> {
             "o instalador XNA terminou com o código {code}; execute {} como administrador e tente novamente",
             installer.display()
         ));
+    }
+    if !xna_assembly_installed() {
+        return Err(
+            "o instalador XNA terminou, mas Microsoft.Xna.Framework.dll não foi encontrado. "
+                .to_string(),
+        );
     }
     Ok(())
 }
