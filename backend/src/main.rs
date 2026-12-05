@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.29";
+const APP_VERSION: &str = "0.10.30";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4071,36 +4071,74 @@ async fn java_for_profile(profile: &Config) -> Result<String, ApiErr> {
 }
 
 #[cfg(windows)]
-fn xna_assembly_installed() -> bool {
+const XNA_CORE_ASSEMBLIES: &[(&str, &str)] = &[
+    ("Microsoft.Xna.Framework", "Microsoft.Xna.Framework.dll"),
+    (
+        "Microsoft.Xna.Framework.Game",
+        "Microsoft.Xna.Framework.Game.dll",
+    ),
+    (
+        "Microsoft.Xna.Framework.Graphics",
+        "Microsoft.Xna.Framework.Graphics.dll",
+    ),
+    (
+        "Microsoft.Xna.Framework.Xact",
+        "Microsoft.Xna.Framework.Xact.dll",
+    ),
+];
+
+#[cfg(windows)]
+fn xna_gac_root() -> PathBuf {
     let windows = std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    windows.join(r"Microsoft.NET\assembly\GAC_32")
+}
+
+#[cfg(windows)]
+fn xna_gac_file(assembly: &str, file: &str) -> PathBuf {
+    xna_gac_root()
+        .join(assembly)
+        .join(r"v4.0_4.0.0.0__842cf8be1de50553")
+        .join(file)
+}
+
+#[cfg(windows)]
+fn xna_assembly_installed() -> bool {
     // O XNA 4 usa o GAC do CLR 4, em Microsoft.NET (não o GAC legado em
     // Windows\assembly). As pastas References do XNA Game Studio não contam:
-    // elas podem conter apenas assemblies de desenvolvimento e causavam um
-    // falso positivo, deixando o Terraria iniciar sem o runtime instalado.
-    let gac = windows.join(r"Microsoft.NET\assembly\GAC_32");
-    [
-        ("Microsoft.Xna.Framework", "Microsoft.Xna.Framework.dll"),
-        (
-            "Microsoft.Xna.Framework.Game",
-            "Microsoft.Xna.Framework.Game.dll",
-        ),
-        (
-            "Microsoft.Xna.Framework.Graphics",
-            "Microsoft.Xna.Framework.Graphics.dll",
-        ),
-        (
-            "Microsoft.Xna.Framework.Xact",
-            "Microsoft.Xna.Framework.Xact.dll",
-        ),
-    ]
-    .iter()
-    .all(|(assembly, file)| {
-        gac.join(assembly)
-            .join(format!("v4.0_4.0.0.0__842cf8be1de50553\\{file}"))
-            .is_file()
-    })
+    // elas podem conter apenas assemblies de desenvolvimento.
+    XNA_CORE_ASSEMBLIES
+        .iter()
+        .all(|(assembly, file)| xna_gac_file(assembly, file).is_file())
+}
+
+#[cfg(windows)]
+fn xna_local_runtime_installed(dir: &Path) -> bool {
+    XNA_CORE_ASSEMBLIES
+        .iter()
+        .all(|(_, file)| dir.join(file).is_file())
+}
+
+#[cfg(windows)]
+fn stage_xna_runtime(dir: &Path) -> Result<(), String> {
+    for (assembly, file) in XNA_CORE_ASSEMBLIES {
+        let source = xna_gac_file(assembly, file);
+        let destination = dir.join(file);
+        fs::copy(&source, &destination).map_err(|error| {
+            format!(
+                "não foi possível copiar {} para a pasta do Terraria: {error}",
+                source.display()
+            )
+        })?;
+    }
+    if !xna_local_runtime_installed(dir) {
+        return Err(
+            "os assemblies XNA foram instalados, mas não puderam ser preparados junto do Terraria."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -4113,14 +4151,15 @@ fn bundled_xna_installer() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-async fn ensure_terraria_xna() -> Result<(), String> {
-    if xna_assembly_installed() {
+async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
+    if xna_local_runtime_installed(dir) {
         return Ok(());
     }
     let installer = bundled_xna_installer().ok_or_else(|| {
         "O Terraria precisa do Microsoft XNA Framework 4.0. O arquivo xnafx40_redist.msi não foi encontrado junto do ShadowPainel.".to_string()
     })?;
-    let status = tokio::process::Command::new("msiexec.exe")
+
+    let status = Command::new("msiexec.exe")
         .args(["/i"])
         .arg(&installer)
         .args(["/passive", "/norestart"])
@@ -4128,11 +4167,27 @@ async fn ensure_terraria_xna() -> Result<(), String> {
         .await
         .map_err(|error| format!("não foi possível executar o instalador XNA: {error}"))?;
     let code = status.code().unwrap_or_default();
-    if !status.success() && code != 3010 {
-        return Err(format!(
-            "o instalador XNA terminou com o código {code}; execute {} como administrador e tente novamente",
-            installer.display()
-        ));
+    if (!status.success() && code != 3010) || !xna_assembly_installed() {
+        let installer_text = installer.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$p = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList @('/i', '{}', '/passive', '/norestart') -Wait -PassThru; exit $p.ExitCode",
+            installer_text
+        );
+        let encoded = BASE64.encode(script.encode_utf16().flat_map(|value| value.to_le_bytes()));
+        let elevated = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+            .status()
+            .await
+            .map_err(|error| {
+                format!("não foi possível solicitar a instalação elevada do XNA: {error}")
+            })?;
+        let elevated_code = elevated.code().unwrap_or_default();
+        if !elevated.success() && elevated_code != 3010 {
+            return Err(format!(
+                "o instalador XNA terminou com os códigos {code} e {elevated_code}; execute {} como administrador e tente novamente",
+                installer.display()
+            ));
+        }
     }
     if !xna_assembly_installed() {
         return Err(
@@ -4140,7 +4195,7 @@ async fn ensure_terraria_xna() -> Result<(), String> {
                 .to_string(),
         );
     }
-    Ok(())
+    stage_xna_runtime(dir)
 }
 
 #[cfg(windows)]
@@ -4382,7 +4437,7 @@ async fn start_parallel(
     let is_terraria = profile.kind == "terraria";
     #[cfg(windows)]
     if is_terraria && profile.loader == "terraria-vanilla" {
-        ensure_terraria_xna().await.map_err(|error| {
+        ensure_terraria_xna(&dir).await.map_err(|error| {
             err(
                 StatusCode::PRECONDITION_FAILED,
                 format!("Não foi possível preparar o Terraria: {error}"),
@@ -4640,7 +4695,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     }
     #[cfg(windows)]
     if i.cfg.kind == "terraria" && i.cfg.loader == "terraria-vanilla" {
-        ensure_terraria_xna().await.map_err(|error| {
+        ensure_terraria_xna(&dir).await.map_err(|error| {
             err(
                 StatusCode::PRECONDITION_FAILED,
                 format!("Não foi possível preparar o Terraria: {error}"),
