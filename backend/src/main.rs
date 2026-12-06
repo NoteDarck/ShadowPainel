@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.45";
+const APP_VERSION: &str = "0.10.46";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -1091,8 +1091,9 @@ fn prepare_terraria_server_config(dir: &Path) -> Result<PathBuf, String> {
         .filter(|name| !name.trim().is_empty())
         .unwrap_or("ShadowPainel");
     let mut config = format!(
-        "world={}\nworldname={}\nmaxplayers=8\nport=7777\n",
+        "world={}\nworldpath={}\nworldname={}\nmaxplayers=8\nport=7777\nupnp=0\nlanguage=pt-BR\n",
         world_path.display(),
+        worlds_dir.display(),
         world_name
     );
     if !world_path.is_file() {
@@ -4007,13 +4008,8 @@ fn show_console_window(command: &mut Command) {
 #[cfg(windows)]
 fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
     prepare_terraria_server_config(dir)?;
-    let batch = dir.join("ShadowPainel-Terraria.bat");
-    let official_batch = dir.join("start-server.bat");
-    if official_batch.is_file() {
-        fs::copy(&official_batch, &batch).map_err(|error| {
-            format!("não foi possível copiar o start-server.bat oficial do Terraria: {error}")
-        })?;
-    } else {
+    let batch = dir.join("start-server.bat");
+    if !batch.is_file() {
         // Conteúdo do start-server.bat distribuído no servidor dedicado oficial
         // Terraria 1.4.6.1. O loop e o cls são intencionais: o próprio Terraria
         // controla a tela e o BAT reinicia o processo se ele sair.
@@ -4028,9 +4024,14 @@ fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
             "goto start\r\n",
         );
         fs::write(&batch, content).map_err(|error| {
-            format!("não foi possível criar uma cópia do BAT oficial do Terraria: {error}")
+            format!("não foi possível criar o start-server.bat oficial do Terraria: {error}")
         })?;
     }
+    // Também deixa uma cópia identificada pelo painel, sem alterar o BAT
+    // oficial usado na inicialização.
+    fs::copy(&batch, dir.join("ShadowPainel-Terraria.bat")).map_err(|error| {
+        format!("não foi possível copiar o start-server.bat do Terraria: {error}")
+    })?;
     Ok(batch)
 }
 
@@ -4906,19 +4907,25 @@ async fn start(State(app): State<AppState>) -> ApiResult {
                 )
             })?;
             cmd = Command::new("cmd.exe");
-            // O cmd precisa receber CALL antes de um .bat quando ele é
-            // iniciado por outro processo. Sem isso, o Windows pode abrir
-            // uma janela preta sem executar o launcher nem encaminhar o
-            // console interativo do Terraria.
-            let command_line = format!("call \"{}\"", batch.display());
-            cmd.args(["/D", "/K"]).arg(command_line).current_dir(&dir);
+            // O BAT oficial usa caminhos relativos para TerrariaServer.exe e
+            // serverconfig.txt. Executá-lo pelo nome, com o diretório de
+            // trabalho correto, reproduz o duplo clique no Explorer e evita
+            // o parsing frágil de um caminho completo entre aspas no cmd.exe.
+            debug_assert_eq!(
+                batch.file_name(),
+                Some(std::ffi::OsStr::new("start-server.bat"))
+            );
+            cmd.args(["/D", "/K", "start-server.bat"]).current_dir(&dir);
         }
         #[cfg(windows)]
         show_console_window(&mut cmd);
+        // O cmd.exe possui a própria janela e deve sobreviver a uma
+        // reinicialização/fechamento do backend. Com kill_on_drop(true), a
+        // queda do objeto Child podia fechar o console com 0xc000013a.
         cmd.stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
-            .kill_on_drop(true);
+            .kill_on_drop(false);
     } else {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -4957,7 +4964,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     if native_terraria_console {
         i.push(
             format!(
-                "Iniciando Terraria pelo ShadowPainel-Terraria.bat com serverconfig.txt ({launch_name})."
+                "Iniciando o start-server.bat oficial no diretório do Terraria com serverconfig.txt ({launch_name})."
             ),
             "success",
         );

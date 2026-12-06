@@ -1,0 +1,36 @@
+Pesquisa técnica sobre Terraria Server no Windows versus Linux (2026-12-06).
+
+Achados principais:
+
+1. Wiki oficial comunitária Terraria — https://terraria.wiki.gg/wiki/Server
+O servidor Windows oficial é composto por TerrariaServer.exe, serverconfig.txt e start-server.bat. O start-server.bat usa serverconfig.txt e possui um loop para reiniciar o servidor. O TerrariaServer.exe aceita -config, -world e -autocreate. Se o arquivo informado em -config não for encontrado no boot, o processo volta ao menu interativo. A documentação lista .NET Framework 4.0 e XNA Framework como requisitos do Windows; no Linux o pacote usa TerrariaServer.bin.x86_64 e não depende do console Win32/XNA da mesma forma.
+
+2. Pacote oficial baixado de https://terraria.org/api/download/pc-dedicated-server/terraria-server-1461.zip
+O arquivo real 1461/Windows/start-server.bat contém exatamente:
+@echo off
+cls
+:start
+TerrariaServer.exe -config serverconfig.txt
+@echo.
+@echo Restarting server...
+@echo.
+goto start
+O pacote Windows também inclui serverconfig.txt e TerrariaServer.exe. O ShadowPainel passou a copiar esse BAT oficial para ShadowPainel-Terraria.bat na v0.10.44.
+
+3. Microsoft XNA Framework Redistributable 4.0 — https://www.microsoft.com/en-us/download/details.aspx?id=20914
+O XNA redistributable fornece as bibliotecas runtime necessárias para executar jogos XNA no Windows. Isso explica o FileNotFoundException de Microsoft.Xna.Framework quando TerrariaServer.exe é aberto diretamente sem o runtime instalado/staged.
+
+4. Terraria Dedicated Server GUI — https://github.com/oiisamiio/TerrariaDedicatedServerGui
+GUI Windows real existente expõe Start Server / Send Commands to Servers. Isso confirma que GUIs podem gerenciar o processo, mas o servidor continua sendo um console nativo; a GUI não simula o wizard inicial quando há configuração.
+
+5. Fórum oficial — https://forums.terraria.org/index.php?threads/dedicated-server-ignoring-serverconfig-txt-file.114684/
+Há registro oficial de uma regressão em que o dedicated server ignorava serverconfig.txt e abria o wizard de mundo. Isso mostra que Choose World também pode ser causado por falha/regressão na leitura de config, não apenas por stdin.
+
+6. Microsoft cmd — https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd
+cmd /K executa a string e mantém o interpretador aberto; caminhos com espaços precisam de aspas e a forma de passagem da string importa. O ShadowPainel já tentou cmd /D /K e deve preferir uma chamada compatível com o BAT oficial, sem ConPTY e sem pipe interno para vanilla.
+
+Conclusão técnica para o ShadowPainel:
+- Linux funciona porque o binário dedicado usa um terminal POSIX simples e não depende do console Win32/XNA.
+- Windows exige runtime XNA/.NET e execução no diretório Windows correto, com serverconfig.txt ao lado do TerrariaServer.exe.
+- O comportamento mais confiável é reproduzir literalmente start-server.bat oficial, abrir uma janela cmd real com stdin/stdout herdados e não usar ConPTY nem o campo interno do painel para o wizard inicial.
+- Se o wizard aparecer, a primeira verificação deve ser: arquivo existe no diretório real, nome exato serverconfig.txt, caminho de mundo válido e linha de comando contém -config serverconfig.txt. Se aparecer FileNotFoundException, verificar XNA/GAC/native XACT/XInput.
