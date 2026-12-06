@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://img.shields.io/badge/version-1.0.0-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
+<img src="https://img.shields.io/badge/version-0.11.0-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
 <img src="https://img.shields.io/badge/Rust-1.80+-dea584?style=flat-square&logo=rust&logoColor=080a10&labelColor=080a10" alt="Rust"/>
 <img src="https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=080a10&labelColor=080a10" alt="Svelte"/>
 <img src="https://img.shields.io/badge/Axum-0.8-8d5dff?style=flat-square&labelColor=080a10" alt="Axum"/>
@@ -124,7 +124,7 @@ A execução local de servidores Minecraft no Android, usando PRoot ou outro run
 
 As configurações são gravadas localmente em `~/.shadowpainel/config.json` por substituição atômica. Isso evita deixar um JSON parcialmente escrito após queda de energia ou encerramento inesperado.
 
-Na versão `1.0.0`, a troca entre perfis preserva o console de cada servidor durante a sessão, mas o núcleo ainda executa um processo Java por vez. Assim, servidores não selecionados aparecem offline até que o usuário os inicie quando estiverem ativos; a execução simultânea de vários processos continua sendo uma evolução separada do gerenciador de processos.
+Na versão `0.11.0`, a troca entre perfis preserva o console de cada servidor durante a sessão, mas o núcleo ainda executa um processo Java por vez. Assim, servidores não selecionados aparecem offline até que o usuário os inicie quando estiverem ativos; a execução simultânea de vários processos continua sendo uma evolução separada do gerenciador de processos.
 
 ## 🚀 Rodar para testar
 
@@ -149,7 +149,7 @@ cargo build --release
 
 ## Servidores Terraria
 
-A partir da versão 1.0.0, o assistente de criação também oferece servidores Terraria dedicados. Escolha **Terraria vanilla** para baixar o pacote oficial para Windows, Linux ou macOS, ou **tModLoader** para baixar o `tModLoader.zip` do release oficial no GitHub.
+A partir da versão 0.11.0, o assistente de criação também oferece servidores Terraria dedicados. Escolha **Terraria vanilla** para baixar o pacote oficial para Windows, Linux ou macOS, ou **tModLoader** para baixar o `tModLoader.zip` do release oficial no GitHub.
 
 Se a Steam estiver instalada, o assistente detecta Terraria (AppID 105600) e tModLoader (AppID 1281930), mostra a build local e pode copiar os arquivos atuais para o servidor. No modo tModLoader, o painel também abre a Steam Workshop pelo protocolo do cliente Steam e permite enviar arquivos `.tmod`, `install.txt` e `enabled.json` para a pasta `Mods`.
 

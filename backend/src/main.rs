@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "1.0.0";
+const APP_VERSION: &str = "0.11.0";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -12752,7 +12752,7 @@ mod tests {
     #[test]
     fn compares_update_versions() {
         assert!(version_parts("0.10.0") > version_parts("0.9.9"));
-        assert!(version_parts("v1.0.0") > version_parts("0.99.99"));
+        assert!(version_parts("v0.11.0") > version_parts("0.10.99"));
         assert_eq!(version_parts("0.9.2"), (0, 9, 2));
     }
 
