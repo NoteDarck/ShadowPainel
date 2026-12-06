@@ -1,0 +1,39 @@
+Pesquisa realizada em 2026-12-05 sobre inicialização de servidores Terraria no Windows.
+
+Conclusão principal: servidores dedicados não dependem do menu interativo para escolher/criar mundo. O padrão é executar TerrariaServer.exe por um start-server.bat com -config serverconfig.txt ou parâmetros -world/-autocreate. O terminal permanece um console normal; a configuração elimina a entrada inicial.
+
+Fontes consultadas:
+1. Wiki oficial comunitária Terraria Wiki — https://terraria.wiki.gg/wiki/Server
+   - Lista TerrariaServer.exe, serverconfig.txt e start-server.bat como arquivos do servidor Windows.
+   - Diz que start-server.bat executa o servidor usando serverconfig.txt.
+   - Documenta -config, -world, -autocreate, -worldname e -worldpath.
+   - Explica que, com -config, os parâmetros são preenchidos automaticamente; se o arquivo não for encontrado, o servidor volta ao prompt interativo.
+   - Comandos de console incluem help, exit, save, port e say.
+
+2. TShock — parâmetros oficiais — https://tshock.readme.io/docs/command-line-parameters
+   - Documenta -world para carregar imediatamente um mundo, -autocreate 1/2/3 para criar mundo quando ausente e -config para usar arquivo de configuração.
+   - Exemplo de execução direta com TerrariaServer.exe -ip -port -maxplayers -world.
+
+3. Discussão TShock — https://github.com/Pryaxis/TShock/discussions/1933
+   - Resposta recomenda o startserver.bat padrão da instalação Terraria e parâmetros no BAT.
+   - Exemplo real usa TerrariaServer.exe -port 7778 -world "...WorldName.wld".
+
+4. Nodecraft — https://nodecraft.com/support/games/terraria/configuring-your-terraria-server-serverconfig-txt
+   - Painéis escrevem diretamente serverconfig.txt.
+   - world carrega mundo automaticamente; autocreate cria se ausente; worldpath, maxplayers, port e difficulty são configuráveis.
+
+5. PassiveLemon/terraria-docker — https://github.com/PassiveLemon/terraria-docker
+   - Implementação real gera configuração automaticamente e usa WORLD/WORLDNAME/AUTOCREATE.
+   - Mundo existente é colocado em Worlds; sem mundo, a imagem gera automaticamente quando autocreate está configurado.
+   - Alerta para não usar autocreate menor que o tamanho de um mundo existente para evitar corrupção visual.
+
+6. tModLoader Dedicated Server Utils — https://docs.tmodloader.net/docs/stable/md__github_workspace_src_t_mod_loader__terraria_release_extras__dedicated_server_utils__r_e_a_d_m_e.html
+   - Recomenda serverconfig.txt para iniciar sem input em init systems/containers.
+   - Usa world com caminho exato e autocreate=1 para gerar mundo novo.
+   - Em Docker, console é anexado de forma interativa quando necessário, mas o config elimina a configuração inicial.
+
+Aplicação recomendada ao ShadowPainel:
+- Criar/atualizar serverconfig.txt ou BAT gerado ao lado do TerrariaServer.exe.
+- Preferir parâmetros oficiais -world/-autocreate ou -config, em vez de enviar n/Enter por stdin ou simular console.
+- Para Windows, abrir um cmd.exe real pelo start-server.bat, mantendo o terminal do Terraria visível.
+- O arquivo de configuração deve existir e ser validado antes do processo; se faltar, o Terraria intencionalmente volta ao menu Choose World.

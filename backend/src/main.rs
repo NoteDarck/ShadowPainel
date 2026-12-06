@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.39";
+const APP_VERSION: &str = "0.10.40";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -1096,9 +1096,9 @@ fn prepare_terraria_server_config(dir: &Path) -> Result<PathBuf, String> {
         world_name
     );
     if !world_path.is_file() {
-        config.push_str("autocreate=1\ndifficulty=0\nsize=2\n");
+        config.push_str("autocreate=2\ndifficulty=0\n");
     }
-    let config_path = dir.join(".shadowpainel-terraria-server.conf");
+    let config_path = dir.join("serverconfig.txt");
     fs::write(&config_path, config)
         .map_err(|error| format!("não foi possível gravar a configuração do Terraria: {error}"))?;
     Ok(config_path)
@@ -4006,6 +4006,7 @@ fn show_console_window(command: &mut Command) {
 
 #[cfg(windows)]
 fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
+    prepare_terraria_server_config(dir)?;
     let batch = dir.join("ShadowPainel-Terraria.bat");
     let content = concat!(
         "@echo off\r\n",
@@ -4013,7 +4014,7 @@ fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
         "title ShadowPainel - Terraria Server\r\n",
         "echo ShadowPainel: terminal real do Terraria.\r\n",
         "echo.\r\n",
-        "TerrariaServer.exe\r\n",
+        "TerrariaServer.exe -config \"%~dp0serverconfig.txt\"\r\n",
         "set \"EXIT_CODE=%ERRORLEVEL%\"\r\n",
         "echo.\r\n",
         "echo TerrariaServer.exe terminou com o codigo %EXIT_CODE%.\r\n",
