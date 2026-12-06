@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.46";
+const APP_VERSION: &str = "0.10.51";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -205,6 +205,35 @@ fn expand(path: &str) -> PathBuf {
         }
     }
     PathBuf::from(path)
+}
+
+/// Impede que valores de placeholder ou raízes sejam usados como pasta do servidor.
+/// Em especial, evita enviar `\\` ao Explorer do Windows.
+fn validate_server_dir_value(value: &str) -> Result<(), String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("Informe a pasta do servidor.".into());
+    }
+    if value.trim_matches(['\\', '/']).is_empty() || matches!(value, "." | "..") {
+        return Err(
+            "A pasta do servidor é inválida. Escolha uma pasta específica, como C:\\Servidores\\Terraria."
+                .into(),
+        );
+    }
+
+    // C:\\ ou C:/ é a raiz da unidade, não uma pasta de instalação.
+    let bytes = value.as_bytes();
+    if bytes.len() == 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return Err(
+            "Escolha uma pasta dentro da unidade, não a raiz da unidade (por exemplo, use C:\\Servidores\\Terraria)."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 // ───────────────────────── e4all.toml ─────────────────────────
@@ -5044,12 +5073,10 @@ struct ConfigRequest {
 }
 
 fn validate_config(req: &ConfigRequest) -> Result<(), String> {
-    if req.server_name.trim().is_empty()
-        || req.version.trim().is_empty()
-        || req.server_dir.trim().is_empty()
-    {
+    if req.server_name.trim().is_empty() || req.version.trim().is_empty() {
         return Err("Nome, versão e pasta são obrigatórios".into());
     }
+    validate_server_dir_value(&req.server_dir)?;
     if let Some(loader) = req.loader.as_deref() {
         if !valid_loader(loader) {
             return Err("Tipo de servidor inválido.".into());
@@ -5819,7 +5846,16 @@ async fn open_content_folder(
 }
 
 async fn open_server_folder(State(app): State<AppState>) -> Result<Json<Value>, ApiErr> {
-    let dir = expand(&app.0.lock().await.cfg.server_dir);
+    let configured_dir = app.0.lock().await.cfg.server_dir.clone();
+    validate_server_dir_value(&configured_dir)
+        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    let dir = expand(&configured_dir);
+    if dir.is_file() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("O caminho configurado não é uma pasta: {}", dir.display()),
+        ));
+    }
     tokio::fs::create_dir_all(&dir).await.map_err(|e| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -12265,10 +12301,25 @@ mod tests {
     use super::{
         copy_tree_blocking, create_server_export_blocking, extract_e4all_link,
         extract_server_export_blocking, infer_loader, java_major_for_version, looks_like_jar,
-        new_trash_token, offline_uuid, parse_java_major, qr_svg,
+        new_trash_token, offline_uuid, parse_java_major, qr_svg, validate_server_dir_value,
         read_server_export_manifest_blocking, terraria_download_url, terraria_prefix,
         terraria_version_code, update_checksum_from_sums, version_parts, ServerExportManifest,
     };
+
+    #[test]
+    fn rejects_placeholder_server_paths() {
+        assert!(validate_server_dir_value("\\").is_err());
+        assert!(validate_server_dir_value("/").is_err());
+        assert!(validate_server_dir_value(".").is_err());
+        assert!(validate_server_dir_value("C:\\").is_err());
+    }
+
+    #[test]
+    fn accepts_specific_windows_server_paths() {
+        assert!(validate_server_dir_value("C:\\Servidores\\Terraria").is_ok());
+        assert!(validate_server_dir_value("\\\\host\\share\\Terraria").is_ok());
+        assert!(validate_server_dir_value("~/Minecraft/MeuServidor").is_ok());
+    }
 
     #[test]
     fn extracts_assigned_e4all_domain() {
