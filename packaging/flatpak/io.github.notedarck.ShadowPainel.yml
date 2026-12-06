@@ -21,7 +21,6 @@ modules:
       - mkdir -p /app/share/shadowpainel/frontend
       - cp -a frontend/dist/. /app/share/shadowpainel/frontend/
       - install -Dm644 packaging/flatpak/io.github.notedarck.ShadowPainel.desktop /app/share/applications/io.github.notedarck.ShadowPainel.desktop
-      - install -Dm644 packaging/flatpak/io.github.notedarck.ShadowPainel.metainfo.xml /app/share/metainfo/io.github.notedarck.ShadowPainel.metainfo.xml
       - install -Dm644 packaging/shadowpainel.svg /app/share/icons/hicolor/scalable/apps/io.github.notedarck.ShadowPainel.svg
     sources:
       - type: dir
