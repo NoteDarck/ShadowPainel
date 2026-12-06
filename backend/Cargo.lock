@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "shadowpainel"
-version = "0.10.44"
+version = "0.10.45"
 dependencies = [
  "anyhow",
  "async-recursion",
