@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 #[cfg(windows)]
+use std::collections::HashSet;
+#[cfg(windows)]
 use std::io::Write as StdWrite;
 #[cfg(windows)]
 use std::sync::Mutex as StdMutex;
@@ -46,7 +48,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.51";
+const APP_VERSION: &str = "0.10.52";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -2569,6 +2571,7 @@ struct View {
 }
 
 fn view(i: &mut Inner) -> View {
+    sync_external_terraria_process(i);
     let (mut memory_mb, mut cpu_percent) = (0u64, 0.0f32);
     if let Some(pid) = i.pid {
         let p = Pid::from_u32(pid);
@@ -2828,6 +2831,99 @@ fn view(i: &mut Inner) -> View {
 }
 
 // ───────────────────────── Processo do servidor ─────────────────────────
+
+#[cfg(windows)]
+fn sync_external_terraria_players(i: &mut Inner) {
+    let path = expand(&i.cfg.server_dir).join("server.log");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let start = text.len().saturating_sub(512 * 1024);
+    let tail = text.get(start..).unwrap_or(&text);
+    let mut players = HashSet::new();
+    for line in tail.lines() {
+        let lower = line.to_ascii_lowercase();
+        let (marker, joined) = if let Some(pos) = lower.find(" has joined") {
+            (pos, true)
+        } else if let Some(pos) = lower.find(" joined the game") {
+            (pos, true)
+        } else if let Some(pos) = lower.find(" has left") {
+            (pos, false)
+        } else if let Some(pos) = lower.find(" left the game") {
+            (pos, false)
+        } else {
+            continue;
+        };
+        let name = line[..marker]
+            .rsplit_once(']')
+            .map(|(_, value)| value)
+            .unwrap_or(&line[..marker])
+            .trim()
+            .trim_matches(|c: char| c == ':' || c == '-' || c == '>' || c.is_whitespace())
+            .to_string();
+        if name.is_empty() || name.len() > 64 {
+            continue;
+        }
+        if joined {
+            players.insert(name);
+        } else {
+            players.remove(&name);
+        }
+    }
+    i.players = players.len() as u32;
+}
+
+#[cfg(windows)]
+fn sync_external_terraria_process(i: &mut Inner) {
+    if i.cfg.kind != "terraria" || i.cfg.loader != "terraria-vanilla" {
+        return;
+    }
+    i.sys.refresh_processes(ProcessesToUpdate::All, true);
+    let server_dir = expand(&i.cfg.server_dir);
+    let expected_parent = server_dir.to_string_lossy();
+    let found = i.sys.processes().iter().find_map(|(pid, process)| {
+        let executable = process.exe()?;
+        let parent = executable.parent()?;
+        if parent
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&expected_parent)
+            && executable.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .eq_ignore_ascii_case("TerrariaServer.exe")
+            })
+        {
+            Some(pid.as_u32())
+        } else {
+            None
+        }
+    });
+
+    match found {
+        Some(pid) => {
+            if i.status == Status::Offline {
+                i.status = Status::Online;
+                i.started = Some(Utc::now());
+                i.push(
+                    "TerrariaServer.exe detectado. O servidor está sendo administrado pelo console real do Windows.",
+                    "success",
+                );
+            }
+            sync_external_terraria_players(i);
+            i.pid = Some(pid);
+        }
+        None if i.status == Status::Online && i.stdin.is_none() && i.kill_tx.is_none() => {
+            i.status = Status::Offline;
+            i.pid = None;
+            i.started = None;
+            i.players = 0;
+            i.push("TerrariaServer.exe não está mais em execução.", "muted");
+        }
+        None => {}
+    }
+}
+
+#[cfg(not(windows))]
+fn sync_external_terraria_process(_i: &mut Inner) {}
 
 fn strip_ansi(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
@@ -4074,6 +4170,36 @@ fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
 #[cfg(not(windows))]
 fn hide_console_window(_command: &mut Command) {}
 
+#[cfg(windows)]
+fn open_terraria_batch(dir: &Path) -> std::io::Result<()> {
+    let batch = dir.join("start-server.bat");
+    if !batch.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "start-server.bat não encontrado na pasta do servidor",
+        ));
+    }
+    let mut command = Command::new("cmd.exe");
+    command
+        .args([
+            "/D",
+            "/C",
+            "start",
+            "",
+            "/WAIT",
+            "cmd.exe",
+            "/D",
+            "/K",
+            "start-server.bat",
+        ])
+        .current_dir(dir)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command.spawn().map(|_| ())
+}
+
 fn open_folder_in_file_manager(dir: &Path) -> std::io::Result<()> {
     let mut command = if cfg!(windows) {
         let explorer = std::env::var_os("WINDIR")
@@ -4585,12 +4711,28 @@ async fn start_parallel(
     let is_terraria = profile.kind == "terraria";
     #[cfg(windows)]
     if is_terraria && profile.loader == "terraria-vanilla" {
-        ensure_terraria_xna(&dir).await.map_err(|error| {
+        prepare_terraria_windows_batch(&dir).map_err(|error| {
             err(
-                StatusCode::PRECONDITION_FAILED,
-                format!("Não foi possível preparar o Terraria: {error}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Falha ao preparar o arquivo BAT do Terraria: {error}"),
             )
         })?;
+        open_terraria_batch(&dir).map_err(|error| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Não foi possível abrir o start-server.bat: {error}"),
+            )
+        })?;
+        let target = profile.server_dir.clone();
+        let mut i = app.0.lock().await;
+        push_parallel_log(
+            &mut i,
+            &target,
+            "start-server.bat aberto em uma janela real do Windows; o painel fará apenas o monitoramento.".into(),
+        );
+        return Ok(Json(
+            json!({"ok": true, "server_dir": target, "status": "external"}),
+        ));
     }
     #[cfg(windows)]
     if is_terraria && profile.loader == "terraria-tmodloader" {
@@ -4818,6 +4960,30 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         let i = app.0.lock().await;
         i.cfg.kind == "terraria"
     };
+    #[cfg(windows)]
+    if is_terraria {
+        let mut i = app.0.lock().await;
+        if i.cfg.loader == "terraria-vanilla" {
+            let dir = expand(&i.cfg.server_dir);
+            prepare_terraria_windows_batch(&dir).map_err(|error| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Falha ao preparar o arquivo BAT do Terraria: {error}"),
+                )
+            })?;
+            open_terraria_batch(&dir).map_err(|error| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Não foi possível abrir o start-server.bat: {error}"),
+                )
+            })?;
+            i.push(
+                "start-server.bat aberto em uma janela real do Windows. O ShadowPainel apenas acompanha o processo e os recursos.",
+                "success",
+            );
+            return Ok(Json(view(&mut i)));
+        }
+    }
     let java_path = if is_terraria {
         String::new()
     } else {
@@ -5023,6 +5189,12 @@ async fn stop(State(app): State<AppState>) -> ApiResult {
     let mut i = app.0.lock().await;
     if i.status != Status::Online {
         return Err(err(StatusCode::CONFLICT, "O servidor não está online"));
+    }
+    if cfg!(windows) && i.cfg.kind == "terraria" && i.cfg.loader == "terraria-vanilla" {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "O Terraria Windows está sendo executado pelo BAT. Feche o console real do Windows para parar o servidor.",
+        ));
     }
     i.status = Status::Stopping;
     if i.stdin.is_none()
@@ -5873,6 +6045,43 @@ async fn open_server_folder(State(app): State<AppState>) -> Result<Json<Value>, 
     })?;
     Ok(Json(
         json!({ "ok": true, "path": dir.display().to_string() }),
+    ))
+}
+
+#[cfg(windows)]
+async fn open_server_batch(State(app): State<AppState>) -> Result<Json<Value>, ApiErr> {
+    let (dir, is_terraria) = {
+        let i = app.0.lock().await;
+        (expand(&i.cfg.server_dir), i.cfg.kind == "terraria")
+    };
+    if !is_terraria || !cfg!(windows) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "O BAT externo está disponível somente para o Terraria no Windows.",
+        ));
+    }
+    prepare_terraria_windows_batch(&dir).map_err(|message| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Falha ao preparar o arquivo BAT do Terraria: {message}"),
+        )
+    })?;
+    open_terraria_batch(&dir).map_err(|error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Não foi possível abrir o start-server.bat: {error}"),
+        )
+    })?;
+    Ok(Json(
+        json!({"ok": true, "path": dir.join("start-server.bat").display().to_string()}),
+    ))
+}
+
+#[cfg(not(windows))]
+async fn open_server_batch(State(_app): State<AppState>) -> Result<Json<Value>, ApiErr> {
+    Err(err(
+        StatusCode::BAD_REQUEST,
+        "O BAT externo está disponível somente para o Terraria no Windows.",
     ))
 }
 
@@ -12172,6 +12381,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/servers/stop", post(stop_parallel))
         .route("/api/server/start", post(start))
         .route("/api/server/stop", post(stop))
+        .route("/api/server/open-bat", post(open_server_batch))
         .route("/api/server/files", get(server_files))
         .route("/api/server/file/read", post(read_server_file))
         .route("/api/server/file/write", post(write_server_file))
@@ -12301,9 +12511,10 @@ mod tests {
     use super::{
         copy_tree_blocking, create_server_export_blocking, extract_e4all_link,
         extract_server_export_blocking, infer_loader, java_major_for_version, looks_like_jar,
-        new_trash_token, offline_uuid, parse_java_major, qr_svg, validate_server_dir_value,
+        new_trash_token, offline_uuid, parse_java_major, qr_svg,
         read_server_export_manifest_blocking, terraria_download_url, terraria_prefix,
-        terraria_version_code, update_checksum_from_sums, version_parts, ServerExportManifest,
+        terraria_version_code, update_checksum_from_sums, validate_server_dir_value, version_parts,
+        ServerExportManifest,
     };
 
     #[test]

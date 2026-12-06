@@ -599,6 +599,16 @@
     }
   }
 
+  async function openTerrariaBatch() {
+    try {
+      const result = await api<{path?:string}>('/server/open-bat', {method:'POST'});
+      notice = result.path ? `start-server.bat aberto: ${result.path}` : 'start-server.bat aberto em uma janela do Windows.';
+      setTimeout(() => { void refresh(); }, 1200);
+    } catch(e) {
+      fail(e, 'Não foi possível abrir o start-server.bat do Terraria.');
+    }
+  }
+
   function escapeHtml(value:string) {
     return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
   }
@@ -1386,6 +1396,14 @@
 
   async function toggleServer() {
     if (loading || server.installing || server.status === 'stopping') return;
+    if (server.external_console) {
+      if (server.status === 'online') {
+        notice = 'O Terraria está aberto na janela real do Windows. Feche essa janela para encerrar o servidor.';
+      } else {
+        await openTerrariaBatch();
+      }
+      return;
+    }
     loading = true;
     try {
       server = await api<Server>(
@@ -2309,10 +2327,10 @@
 
           <div class="hero-bottom">
             <div class="hero-actions">
-              <button class="primary" on:click={toggleServer} disabled={loading || server.installing || server.status==='stopping'}>
-                {server.transferring ? 'TRANSFERINDO…' : server.installing ? 'CONFIGURANDO…' : loading ? 'AGUARDE…' : server.status==='online' ? 'PARAR SERVIDOR' : server.status==='stopping' ? 'ENCERRANDO…' : 'INICIAR SERVIDOR'} <span>→</span>
+              <button class="primary" on:click={toggleServer} disabled={loading || server.installing || server.status==='stopping' || (server.external_console && server.status==='online')}>
+                {server.external_console ? (server.status==='online' ? 'TERRARIA ABERTO NO WINDOWS' : 'ABRIR START-SERVER.BAT') : (server.transferring ? 'TRANSFERINDO…' : server.installing ? 'CONFIGURANDO…' : loading ? 'AGUARDE…' : server.status==='online' ? 'PARAR SERVIDOR' : server.status==='stopping' ? 'ENCERRANDO…' : 'INICIAR SERVIDOR')} <span>→</span>
               </button>
-              {#if server.status==='online'}<button class="secondary" on:click={restartServer} disabled={loading || server.installing}>REINICIAR</button>{/if}
+              {#if server.status==='online' && !server.external_console}<button class="secondary" on:click={restartServer} disabled={loading || server.installing}>REINICIAR</button>{/if}
               {#if server.kind !== 'terraria'}
                 {#if !server.eula_accepted}<button class="secondary" on:click={acceptEula}>ACEITAR TERMOS</button>{:else}<span class="eula-ok">✓ EULA aceita</span>{/if}
               {:else}<span class="eula-ok">✓ Sem EULA do Minecraft</span>{/if}
@@ -2431,7 +2449,7 @@
               <div class="friendly-log"><span>✦</span><b>{lastFriendlyLog}</b></div>
             {/if}
             {#if server.external_console}
-              <div class="friendly-log"><span>⌁</span><b>Console real do Windows ativo. Digite comandos na janela cmd do Terraria.</b></div>
+              <div class="friendly-log"><span>⌁</span><b>Modo externo do Windows: abra o start-server.bat. O ShadowPainel apenas monitora processo, RAM, CPU e estado do servidor.</b></div>
             {/if}
             <div class="console" bind:this={consoleEl} on:scroll={handleConsoleScroll}>
               {#each filteredLogs as log}
@@ -2464,10 +2482,10 @@
             <div class="card-head">
             <div><h3>O que você quer fazer?</h3><p>Atalhos para as tarefas mais comuns</p></div>
             </div>
-            <button class="quick" on:click={toggleServer} disabled={loading || server.installing || server.status==='stopping'}>
-              <span class="q-icon">{server.status==='online'?'■':'▶'}</span>
-              <div><b>{server.status==='online'?'Parar':server.status==='stopping'?'Parando':'Iniciar'} servidor</b>
-                <small>{server.transferring ? 'Transferência em andamento' : server.installing ? 'Instalação em andamento' : 'Controle seguro do processo Java'}</small></div>
+            <button class="quick" on:click={toggleServer} disabled={loading || server.installing || server.status==='stopping' || (server.external_console && server.status==='online')}>
+              <span class="q-icon">{server.external_console ? '▣' : server.status==='online'?'■':'▶'}</span>
+              <div><b>{server.external_console ? (server.status==='online' ? 'Terraria aberto no Windows' : 'Abrir start-server.bat') : server.status==='online'?'Parar':server.status==='stopping'?'Parando':'Iniciar servidor'}</b>
+                <small>{server.external_console ? 'Console real do Windows · monitoramento pelo painel' : server.transferring ? 'Transferência em andamento' : server.installing ? 'Instalação em andamento' : 'Controle seguro do processo Java'}</small></div>
               <span>›</span>
             </button>
             <button class="quick" on:click={()=>activeTab='content'}>
@@ -3702,7 +3720,7 @@
 
           <div class="setup-note">
             <b>{setup.kind === 'terraria' ? 'Depois da instalação' : 'Depois da instalação'}</b>
-            <span>{setup.kind === 'terraria' ? 'O console do Terraria será controlado pelo ShadowPainel. No modo tModLoader, coloque os arquivos .tmod na pasta Mods do servidor.' : (setup.loader === 'forge' ? 'Para o Forge, o painel escolhe automaticamente a versão recomendada para o Minecraft selecionado. ' : '') + 'Você poderá administrar mods, plugins e datapacks na área de conteúdo, escolhendo entre Modrinth e CurseForge.'}</span>
+            <span>{setup.kind === 'terraria' ? 'No Windows, abra o start-server.bat oficial na janela real do Terraria; o ShadowPainel monitora o processo, RAM, CPU e jogadores. No Linux, o painel continua controlando o console. No modo tModLoader, coloque os arquivos .tmod na pasta Mods do servidor.' : (setup.loader === 'forge' ? 'Para o Forge, o painel escolhe automaticamente a versão recomendada para o Minecraft selecionado. ' : '') + 'Você poderá administrar mods, plugins e datapacks na área de conteúdo, escolhendo entre Modrinth e CurseForge.'}</span>
           </div>
 
           <div class="setup-import">
