@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.10.45';
+  const APP_VERSION = '0.10.47';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -87,7 +87,7 @@
     curseforge_mode:string; curseforge_configured:boolean;
     e4all:E4allConfig; e4all_link:string|null; logs:Log[];
     java_major:number|null; required_java_major:number; java_managed:boolean;
-    auto_backup:boolean; health:HealthView;
+    auto_backup:boolean; health:HealthView; external_console:boolean;
   };
   type ServerSummary = { server_name:string; version:string; kind:string; server_dir:string; installed:boolean; active:boolean; status:string; server_size_bytes:number };
   type SetupConfig = { server_name:string; server_dir:string; memory_limit_gb:number; loader:string; base_loader:string; kind:string };
@@ -125,7 +125,7 @@
     auto_backup:true,
     health:{ level:'ok', items:[], advice:[] },
     server_size_bytes:0,
-    logs:[]
+    logs:[], external_console:false
   };
   let versions:Version[] = [];
   let serverTypes:ServerTypeOption[] = [
@@ -1383,6 +1383,10 @@
   }
 
   async function sendCommand() {
+    if (server.external_console) {
+      notice = 'O Terraria Windows está usando o console real. Digite o comando na janela cmd aberta pelo servidor.';
+      return;
+    }
     const trimmed = command.trim();
     if (server.kind === 'terraria' && !trimmed) {
       try { await api('/command', json({command:''})); command = ''; await refresh(); }
@@ -2378,6 +2382,9 @@
             {#if lastFriendlyLog}
               <div class="friendly-log"><span>✦</span><b>{lastFriendlyLog}</b></div>
             {/if}
+            {#if server.external_console}
+              <div class="friendly-log"><span>⌁</span><b>Console real do Windows ativo. Digite comandos na janela cmd do Terraria.</b></div>
+            {/if}
             <div class="console" bind:this={consoleEl} on:scroll={handleConsoleScroll}>
               {#each filteredLogs as log}
                 <div class="log">
@@ -2388,11 +2395,11 @@
             </div>
             <div class="command-line">
               <span>›</span>
-              <input bind:value={command} on:keydown={handleCommandKey} list="command-suggestions" placeholder="Digite um comando..."/>
+              <input bind:value={command} on:keydown={handleCommandKey} list="command-suggestions" placeholder={server.external_console ? 'Use a janela cmd do Terraria' : 'Digite um comando...'} disabled={server.external_console}/>
               <datalist id="command-suggestions">
                 {#each commandSuggestions as suggestion}<option value={suggestion}></option>{/each}
               </datalist>
-              <button on:click={sendCommand}>Enviar ↗</button>
+              <button on:click={sendCommand} disabled={server.external_console}>Enviar ↗</button>
             </div>
           </section>
           <section class="quick-card">

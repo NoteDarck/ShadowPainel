@@ -2536,6 +2536,7 @@ struct View {
     health: HealthView,
     logs: Vec<LogLine>,
     server_size_bytes: u64,
+    external_console: bool,
 }
 
 fn view(i: &mut Inner) -> View {
@@ -2561,6 +2562,8 @@ fn view(i: &mut Inner) -> View {
         .unwrap_or(0);
     let address = format!("localhost:{}", server_port(&dir));
     let required_java_major = java_major_for_version(&i.cfg.version);
+    let external_console =
+        cfg!(windows) && i.cfg.kind == "terraria" && i.cfg.loader == "terraria-vanilla";
 
     let mut items = Vec::new();
     let mut advice = Vec::new();
@@ -2791,6 +2794,7 @@ fn view(i: &mut Inner) -> View {
         },
         logs: i.logs.iter().cloned().collect(),
         server_size_bytes,
+        external_console,
     }
 }
 
@@ -2991,6 +2995,9 @@ async fn send_stdin(stdin: &mut ProcessInput, line: &str) -> Result<(), String> 
 async fn send_line(i: &mut Inner, line: &str) -> Result<(), String> {
     match i.stdin.as_mut() {
         Some(stdin) => send_stdin(stdin, line).await,
+        None if cfg!(windows) && i.cfg.kind == "terraria" && i.cfg.loader == "terraria-vanilla" => {
+            Err("o Terraria está usando o console real do Windows; digite este comando na janela cmd aberta pelo servidor".into())
+        }
         None => Err("stdin do processo não está disponível".into()),
     }
 }
@@ -4981,13 +4988,27 @@ async fn stop(State(app): State<AppState>) -> ApiResult {
         return Err(err(StatusCode::CONFLICT, "O servidor não está online"));
     }
     i.status = Status::Stopping;
-    if let Err(e) = send_line(&mut i, "stop").await {
+    if i.stdin.is_none()
+        && cfg!(windows)
+        && i.cfg.kind == "terraria"
+        && i.cfg.loader == "terraria-vanilla"
+    {
+        i.push(
+            "Fechando o console real do Terraria Windows com segurança…",
+            "warning",
+        );
+        if let Some(tx) = i.kill_tx.take() {
+            let _ = tx.send(());
+        }
+    } else if let Err(e) = send_line(&mut i, "stop").await {
         i.push(
             format!("Não foi possível enviar stop ao Terraria: {e}"),
             "error",
         );
     }
-    i.push("Parando o servidor (comando stop)…", "warning");
+    if i.status == Status::Stopping && i.stdin.is_some() {
+        i.push("Parando o servidor (comando stop)…", "warning");
+    }
     let a = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(STOP_TIMEOUT).await;
