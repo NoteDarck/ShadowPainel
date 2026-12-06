@@ -395,7 +395,7 @@ jobs:
       - name: Configurar Flathub
         run: |
           sudo flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          sudo flatpak install --system --assumeyes --noninteractive flathub org.gnome.Sdk/x86_64/47
+          sudo flatpak install --system --assumeyes --noninteractive flathub org.gnome.Sdk/x86_64/47 org.gnome.Platform/x86_64/47
 
       - name: Compilar assets usados pelo manifesto
         working-directory: frontend
