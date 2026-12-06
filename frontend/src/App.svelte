@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.10.49';
+  const APP_VERSION = '0.10.50';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -199,12 +199,17 @@
   let commandHistoryIndex = -1;
   let logFilter:'all'|'player'|'warning'|'error' = 'all';
   const commandSuggestions = ['list','stop','save-all','whitelist list','time set day','weather clear','seed','tps'];
+  const terrariaCommandSuggestions = ['help','playing','save','exit','exit-nosave','say ','dawn','noon','dusk','midnight'];
+  let consoleQuery = '';
+  let consoleViewHidden = false;
   let booted = false;
 
-  $: filteredLogs = server.logs.filter(log => logFilter === 'all'
+  $: filteredLogs = (consoleViewHidden ? [] : server.logs).filter(log => logFilter === 'all'
     || (logFilter === 'warning' && log.kind === 'warning')
     || (logFilter === 'error' && log.kind === 'error')
-    || (logFilter === 'player' && /joined the game|left the game|<[^>]+>/.test(log.text)));
+    || (logFilter === 'player' && /joined the game|left the game|<[^>]+>/.test(log.text)))
+    .filter(log => !consoleQuery.trim() || `${log.time} ${log.text}`.toLowerCase().includes(consoleQuery.trim().toLowerCase()));
+  $: activeCommandSuggestions = server.kind === 'terraria' ? terrariaCommandSuggestions : commandSuggestions;
 
   let selectedItems: Set<string> = new Set();
 
@@ -368,6 +373,42 @@
   function handleConsoleScroll() {
     if (!consoleEl) return;
     consolePinned = consoleEl.scrollHeight - consoleEl.scrollTop - consoleEl.clientHeight < 48;
+  }
+  function scrollConsoleToEnd() {
+    consolePinned = true;
+    requestAnimationFrame(() => { if (consoleEl) consoleEl.scrollTop = consoleEl.scrollHeight; });
+  }
+  async function copyConsole() {
+    const text = filteredLogs.map(log => `[${log.time}] ${log.text}`).join('\n');
+    if (!text) { notice = 'Não há linhas visíveis para copiar.'; return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      notice = `${filteredLogs.length} linha(s) copiadas.`;
+    } catch { notice = 'Não foi possível copiar o console. Selecione o texto manualmente.'; }
+  }
+  function downloadConsole() {
+    const text = filteredLogs.map(log => `[${log.time}] ${log.text}`).join('\n') + '\n';
+    if (!text.trim()) { notice = 'Não há linhas visíveis para baixar.'; return; }
+    const blob = new Blob([text], {type:'text/plain;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${server.server_name.replace(/[^a-z0-9_-]+/gi, '-') || 'servidor'}-console.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
+    notice = 'Console baixado em arquivo .txt.';
+  }
+  function clearConsoleView() {
+    consoleViewHidden = true;
+    notice = 'Console limpo apenas nesta visualização. As novas linhas voltarão a aparecer.';
+  }
+  function sendQuickCommand(value:string) {
+    if (server.external_console) {
+      notice = 'Este servidor usa o console real do Windows. Digite o comando na janela cmd.';
+      return;
+    }
+    command = value;
+    sendCommand();
   }
   afterUpdate(() => {
     if (consoleEl && consolePinned) consoleEl.scrollTop = consoleEl.scrollHeight;
@@ -1012,6 +1053,7 @@
             auto_backup: server.auto_backup,
           }
         : fresh;
+      consoleViewHidden = false;
       metricHistory = [...metricHistory, { time:new Date().toLocaleTimeString('pt-BR'), cpu:fresh.cpu_percent, memory:fresh.memory_mb, players:fresh.players }].slice(-60);
       if (booted === false) {
         booted = true;
@@ -2369,7 +2411,7 @@
         <div class="content-grid">
           <section class="console-card">
             <div class="card-head">
-              <div><h3>Console do servidor</h3><p>Logs em tempo real</p></div>
+              <div><h3>Console do servidor</h3><p>{filteredLogs.length} linha(s) visível(is) · {server.logs.length} recebida(s) nesta sessão</p></div>
               <div class="console-tools">
                 <select bind:value={logFilter} aria-label="Filtrar logs">
                   <option value="all">Todos</option>
@@ -2377,7 +2419,12 @@
                   <option value="warning">Avisos</option>
                   <option value="error">Erros</option>
                 </select>
-                <div class="live"><span></span> AO VIVO</div>
+                <input class="console-search" bind:value={consoleQuery} aria-label="Buscar no console" placeholder="Buscar…" />
+                <button class="console-action" title="Copiar linhas visíveis" on:click={copyConsole}>⧉</button>
+                <button class="console-action" title="Baixar linhas visíveis" on:click={downloadConsole}>↓</button>
+                <button class="console-action" title="Limpar apenas esta visualização" on:click={clearConsoleView}>⌫</button>
+                <button class="console-action" title="Ir para o fim" on:click={scrollConsoleToEnd}>⇣</button>
+                <div class:paused={!consolePinned} class="live"><span></span> {consolePinned ? 'AO VIVO' : 'PAUSADO'}</div>
               </div>
             </div>
             {#if lastFriendlyLog}
@@ -2392,13 +2439,23 @@
                   <span class="time">{log.time}</span>
                   <span class={log.kind}>{log.text}</span>
                 </div>
-              {/each}
+                {/each}
+              {#if filteredLogs.length === 0}
+                <div class="console-empty">{consoleQuery ? 'Nenhuma linha corresponde à busca.' : 'Aguardando saída do servidor…'}</div>
+              {/if}
             </div>
+            {#if server.kind === 'terraria' && !server.external_console}
+              <div class="command-presets" aria-label="Comandos rápidos do Terraria">
+                {#each ['help','save','playing','dawn','noon','exit'] as preset}
+                  <button on:click={() => sendQuickCommand(preset)}>{preset}</button>
+                {/each}
+              </div>
+            {/if}
             <div class="command-line">
               <span>›</span>
               <input bind:value={command} on:keydown={handleCommandKey} list="command-suggestions" placeholder={server.external_console ? 'Use a janela cmd do Terraria' : 'Digite um comando...'} disabled={server.external_console}/>
               <datalist id="command-suggestions">
-                {#each commandSuggestions as suggestion}<option value={suggestion}></option>{/each}
+                {#each activeCommandSuggestions as suggestion}<option value={suggestion}></option>{/each}
               </datalist>
               <button on:click={sendCommand} disabled={server.external_console}>Enviar ↗</button>
             </div>
