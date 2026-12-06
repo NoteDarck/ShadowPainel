@@ -4047,7 +4047,10 @@ fn hide_console_window(_command: &mut Command) {}
 
 fn open_folder_in_file_manager(dir: &Path) -> std::io::Result<()> {
     let mut command = if cfg!(windows) {
-        let mut command = Command::new("explorer");
+        let explorer = std::env::var_os("WINDIR")
+            .map(|windir| PathBuf::from(windir).join("explorer.exe"))
+            .unwrap_or_else(|| PathBuf::from("explorer.exe"));
+        let mut command = Command::new(explorer);
         command.arg(dir);
         command
     } else if cfg!(target_os = "macos") {
@@ -4922,15 +4925,21 @@ async fn start(State(app): State<AppState>) -> ApiResult {
                 batch.file_name(),
                 Some(std::ffi::OsStr::new("start-server.bat"))
             );
-            cmd.args(["/D", "/K", "start-server.bat"]).current_dir(&dir);
+            // O primeiro cmd é invisível e só chama o comando nativo `start`.
+            // O `start` cria o segundo cmd com uma console independente, como
+            // o Explorer faz ao abrir um BAT. O /WAIT mantém este processo
+            // aguardando a janela real para o painel ainda poder acompanhar
+            // e encerrar a árvore do servidor.
+            cmd.args([
+                "/D",
+                "/C",
+                "start \"\" /WAIT cmd.exe /D /K start-server.bat",
+            ])
+            .current_dir(&dir)
+            .creation_flags(0x08000000);
         }
-        #[cfg(windows)]
-        show_console_window(&mut cmd);
-        // Não herdar stdin/stdout/stderr do ShadowPainel: ele é um aplicativo
-        // GUI (windows_subsystem=windows) e não possui handles de console
-        // válidos. Quando nenhuma stdio é forçada, CREATE_NEW_CONSOLE deixa o
-        // Windows atribuir os handles reais de entrada/saída à nova janela,
-        // exatamente como no duplo clique do Explorer.
+        // O processo intermediário não deve herdar handles do aplicativo GUI.
+        // A janela visível pertence ao segundo cmd criado pelo `start`.
         cmd.kill_on_drop(false);
     } else {
         cmd.stdin(Stdio::piped())
@@ -5817,31 +5826,18 @@ async fn open_server_folder(State(app): State<AppState>) -> Result<Json<Value>, 
             format!("Falha ao criar a pasta do servidor: {e}"),
         )
     })?;
-    let mut command = if cfg!(windows) {
-        let mut command = Command::new("explorer");
-        command.arg(&dir);
-        command
-    } else if cfg!(target_os = "macos") {
-        let mut command = Command::new("open");
-        command.arg(&dir);
-        command
-    } else {
-        let mut command = Command::new("xdg-open");
-        command.arg(&dir);
-        command
-    };
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Não foi possível abrir a pasta: {e}"),
-            )
-        })?;
-    Ok(Json(json!({ "ok": true })))
+    open_folder_in_file_manager(&dir).map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "Não foi possível abrir a pasta do servidor {}: {e}",
+                dir.display()
+            ),
+        )
+    })?;
+    Ok(Json(
+        json!({ "ok": true, "path": dir.display().to_string() }),
+    ))
 }
 
 #[derive(Deserialize)]

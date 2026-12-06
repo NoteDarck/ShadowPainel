@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.10.48';
+  const APP_VERSION = '0.10.49';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -551,7 +551,8 @@
 
   async function openServerFolder() {
     try {
-      await api('/server/open-folder', {method:'POST'});
+      const result = await api<{path?:string}>('/server/open-folder', {method:'POST'});
+      notice = result.path ? `Pasta do servidor aberta: ${result.path}` : 'Pasta do servidor aberta.';
     } catch(e) {
       fail(e, 'Não foi possível abrir a pasta do servidor.');
     }
