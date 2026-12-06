@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.10.41';
+  const APP_VERSION = '0.10.42';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -2941,6 +2941,11 @@
          <div class="setup-note">
            <b>Como usar</b>
            <span>Instale o agente oficial, inicie-o e conclua a vinculação no navegador. Depois crie no Playit um túnel Minecraft Java apontando para <code>127.0.0.1:{props.server_port || 25565}</code>. O endereço público e as configurações do túnel continuam sendo gerenciados no painel do Playit.</span>
+         </div>
+         <div class="setup-note">
+           <b>Jogar com amigos</b>
+           <span>Veja o passo a passo visual para instalar e vincular o agente, criar túneis Java e Bedrock e testar o endereço público.</span>
+           <a class="secondary link-button" href="https://notedarck.github.io/SiteShadowPainelPlayit/" target="_blank" rel="noopener noreferrer">ABRIR GUIA PLAYIT ↗</a>
          </div>
          {#if playitError}<div class="inline-warning">{playitError}</div>{/if}
          <div class="button-row">
