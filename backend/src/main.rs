@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.43";
+const APP_VERSION: &str = "0.10.44";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4008,27 +4008,29 @@ fn show_console_window(command: &mut Command) {
 fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
     prepare_terraria_server_config(dir)?;
     let batch = dir.join("ShadowPainel-Terraria.bat");
-    let content = concat!(
-        "@echo off\r\n",
-        "cd /d \"%~dp0\"\r\n",
-        "title ShadowPainel - Terraria Server\r\n",
-        "echo ShadowPainel: terminal real do Terraria.\r\n",
-        "if not exist \"%~dp0serverconfig.txt\" (\r\n",
-        "  echo ERRO: serverconfig.txt nao foi encontrado ao lado deste BAT.\r\n",
-        "  pause\r\n",
-        "  exit /b 2\r\n",
-        ")\r\n",
-        "echo.\r\n",
-        "echo Iniciando TerrariaServer.exe com serverconfig.txt...\r\n",
-        "\"%~dp0TerrariaServer.exe\" -config \"%~dp0serverconfig.txt\"\r\n",
-        "set \"EXIT_CODE=%ERRORLEVEL%\"\r\n",
-        "echo.\r\n",
-        "echo TerrariaServer.exe terminou com o codigo %EXIT_CODE%.\r\n",
-        "pause\r\n",
-        "exit /b %EXIT_CODE%\r\n",
-    );
-    fs::write(&batch, content)
-        .map_err(|error| format!("não foi possível criar o launcher BAT do Terraria: {error}"))?;
+    let official_batch = dir.join("start-server.bat");
+    if official_batch.is_file() {
+        fs::copy(&official_batch, &batch).map_err(|error| {
+            format!("não foi possível copiar o start-server.bat oficial do Terraria: {error}")
+        })?;
+    } else {
+        // Conteúdo do start-server.bat distribuído no servidor dedicado oficial
+        // Terraria 1.4.6.1. O loop e o cls são intencionais: o próprio Terraria
+        // controla a tela e o BAT reinicia o processo se ele sair.
+        let content = concat!(
+            "@echo off\r\n",
+            "cls\r\n",
+            ":start\r\n",
+            "TerrariaServer.exe -config serverconfig.txt\r\n",
+            "@echo.\r\n",
+            "@echo Restarting server...\r\n",
+            "@echo.\r\n",
+            "goto start\r\n",
+        );
+        fs::write(&batch, content).map_err(|error| {
+            format!("não foi possível criar uma cópia do BAT oficial do Terraria: {error}")
+        })?;
+    }
     Ok(batch)
 }
 
