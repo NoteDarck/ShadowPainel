@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.38";
+const APP_VERSION: &str = "0.10.39";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4004,6 +4004,27 @@ fn show_console_window(command: &mut Command) {
     command.creation_flags(0x00000010);
 }
 
+#[cfg(windows)]
+fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
+    let batch = dir.join("ShadowPainel-Terraria.bat");
+    let content = concat!(
+        "@echo off\r\n",
+        "cd /d \"%~dp0\"\r\n",
+        "title ShadowPainel - Terraria Server\r\n",
+        "echo ShadowPainel: terminal real do Terraria.\r\n",
+        "echo.\r\n",
+        "TerrariaServer.exe\r\n",
+        "set \"EXIT_CODE=%ERRORLEVEL%\"\r\n",
+        "echo.\r\n",
+        "echo TerrariaServer.exe terminou com o codigo %EXIT_CODE%.\r\n",
+        "pause\r\n",
+        "exit /b %EXIT_CODE%\r\n",
+    );
+    fs::write(&batch, content)
+        .map_err(|error| format!("não foi possível criar o launcher BAT do Terraria: {error}"))?;
+    Ok(batch)
+}
+
 #[cfg(not(windows))]
 fn hide_console_window(_command: &mut Command) {}
 
@@ -4867,6 +4888,18 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     let native_terraria_console =
         cfg!(windows) && is_terraria && i.cfg.loader == "terraria-vanilla";
     if native_terraria_console {
+        #[cfg(windows)]
+        {
+            let batch = prepare_terraria_windows_batch(&dir).map_err(|error| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Falha ao criar o arquivo BAT do Terraria: {error}"),
+                )
+            })?;
+            let batch_command = format!("\"{}\"", batch.display());
+            cmd = Command::new("cmd.exe");
+            cmd.args(["/D", "/K", &batch_command]).current_dir(&dir);
+        }
         #[cfg(windows)]
         show_console_window(&mut cmd);
         cmd.stdin(Stdio::inherit())
