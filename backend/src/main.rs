@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.40";
+const APP_VERSION: &str = "0.10.41";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4013,8 +4013,14 @@ fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
         "cd /d \"%~dp0\"\r\n",
         "title ShadowPainel - Terraria Server\r\n",
         "echo ShadowPainel: terminal real do Terraria.\r\n",
+        "if not exist \"%~dp0serverconfig.txt\" (\r\n",
+        "  echo ERRO: serverconfig.txt nao foi encontrado ao lado deste BAT.\r\n",
+        "  pause\r\n",
+        "  exit /b 2\r\n",
+        ")\r\n",
         "echo.\r\n",
-        "TerrariaServer.exe -config \"%~dp0serverconfig.txt\"\r\n",
+        "echo Iniciando TerrariaServer.exe com serverconfig.txt...\r\n",
+        "\"%~dp0TerrariaServer.exe\" -config \"%~dp0serverconfig.txt\"\r\n",
         "set \"EXIT_CODE=%ERRORLEVEL%\"\r\n",
         "echo.\r\n",
         "echo TerrariaServer.exe terminou com o codigo %EXIT_CODE%.\r\n",
@@ -4944,7 +4950,9 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     i.e4all_link = None;
     if native_terraria_console {
         i.push(
-            format!("Iniciando Terraria em um terminal do Windows com {launch_name}."),
+            format!(
+                "Iniciando Terraria pelo ShadowPainel-Terraria.bat com serverconfig.txt ({launch_name})."
+            ),
             "success",
         );
     } else {
