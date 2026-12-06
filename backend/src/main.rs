@@ -46,7 +46,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.42";
+const APP_VERSION: &str = "0.10.43";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4903,9 +4903,12 @@ async fn start(State(app): State<AppState>) -> ApiResult {
                     format!("Falha ao criar o arquivo BAT do Terraria: {error}"),
                 )
             })?;
-            let batch_command = format!("\"{}\"", batch.display());
             cmd = Command::new("cmd.exe");
-            cmd.args(["/D", "/K", &batch_command]).current_dir(&dir);
+            // O cmd precisa receber CALL antes de um .bat quando ele é
+            // iniciado por outro processo. Sem isso, o Windows pode abrir
+            // uma janela preta sem executar o launcher nem encaminhar o
+            // console interativo do Terraria.
+            cmd.args(["/D", "/K", "call"]).arg(&batch).current_dir(&dir);
         }
         #[cfg(windows)]
         show_console_window(&mut cmd);
