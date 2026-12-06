@@ -390,7 +390,7 @@ jobs:
       - name: Dependências nativas
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder libgtk-3-dev libwebkit2gtk-4.1-dev
+          sudo apt-get install -y --no-install-recommends elfutils flatpak flatpak-builder libgtk-3-dev libwebkit2gtk-4.1-dev
 
       - name: Configurar Flathub
         run: |
