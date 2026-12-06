@@ -4926,13 +4926,12 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         }
         #[cfg(windows)]
         show_console_window(&mut cmd);
-        // O cmd.exe possui a própria janela e deve sobreviver a uma
-        // reinicialização/fechamento do backend. Com kill_on_drop(true), a
-        // queda do objeto Child podia fechar o console com 0xc000013a.
-        cmd.stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(false);
+        // Não herdar stdin/stdout/stderr do ShadowPainel: ele é um aplicativo
+        // GUI (windows_subsystem=windows) e não possui handles de console
+        // válidos. Quando nenhuma stdio é forçada, CREATE_NEW_CONSOLE deixa o
+        // Windows atribuir os handles reais de entrada/saída à nova janela,
+        // exatamente como no duplo clique do Explorer.
+        cmd.kill_on_drop(false);
     } else {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
