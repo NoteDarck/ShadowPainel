@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=ShadowPainel
+Comment=Painel local para administrar servidores Minecraft e Terraria
+Exec=shadowpainel-desktop
+Icon=io.github.notedarck.ShadowPainel
+Terminal=false
+Type=Application
+Categories=Game;Utility;
+StartupWMClass=ShadowPainel

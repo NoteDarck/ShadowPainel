@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.notedarck.ShadowPainel</id>
+  <name>ShadowPainel</name>
+  <summary>Painel local para administrar servidores de jogos</summary>
+  <description>
+    <p>Crie e administre servidores locais de Minecraft e Terraria com console, métricas, mods, backups e integrações de rede.</p>
+  </description>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.notedarck"><name>NoteDarck</name></developer>
+  <url type="homepage">https://github.com/NoteDarck/ShadowPainel</url>
+  <url type="bugtracker">https://github.com/NoteDarck/ShadowPainel/issues</url>
+  <launchable type="desktop-id">io.github.notedarck.ShadowPainel.desktop</launchable>
+  <releases>
+    <release version="1.0.0" date="2026-12-06" />
+  </releases>
+  <content_rating type="oars-1.1" />
+</component>

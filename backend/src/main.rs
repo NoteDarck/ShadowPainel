@@ -24,6 +24,8 @@ use std::collections::HashSet;
 #[cfg(windows)]
 use std::io::Write as StdWrite;
 #[cfg(windows)]
+use std::io::{Seek, SeekFrom};
+#[cfg(windows)]
 use std::sync::Mutex as StdMutex;
 use std::{
     collections::{HashMap, VecDeque},
@@ -48,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.10.53";
+const APP_VERSION: &str = "1.0.0";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -207,6 +209,7 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 fn expand(path: &str) -> PathBuf {
+    let path = path.trim().trim_matches('"');
     let expanded = if path == "~" {
         home_dir().unwrap_or_else(|| PathBuf::from("."))
     } else if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
@@ -223,6 +226,22 @@ fn expand(path: &str) -> PathBuf {
             .map(|current| current.join(&expanded))
             .unwrap_or(expanded)
     }
+}
+
+fn resolved_directory(path: &Path) -> std::io::Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let canonical = absolute.canonicalize()?;
+    if !canonical.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} não é uma pasta", canonical.display()),
+        ));
+    }
+    Ok(canonical)
 }
 
 /// Impede que valores de placeholder ou raízes sejam usados como pasta do servidor.
@@ -2113,6 +2132,8 @@ struct Inner {
     logs_by_server: HashMap<String, VecDeque<LogLine>>,
     playit_pid: Option<u32>,
     players: u32,
+    #[cfg(windows)]
+    external_log_offset: u64,
     started: Option<DateTime<Utc>>,
     pid: Option<u32>,
     stdin: Option<ProcessInput>,
@@ -2143,6 +2164,8 @@ impl Inner {
             logs_by_server: HashMap::new(),
             playit_pid: None,
             players: 0,
+            #[cfg(windows)]
+            external_log_offset: 0,
             started: None,
             pid: None,
             stdin: None,
@@ -2890,16 +2913,64 @@ fn sync_external_terraria_players(i: &mut Inner) {
 }
 
 #[cfg(windows)]
+fn sync_external_terraria_log(i: &mut Inner) {
+    let path = expand(&i.cfg.server_dir).join("server.log");
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        return;
+    };
+    let length = metadata.len();
+    if length < i.external_log_offset {
+        i.external_log_offset = 0;
+    }
+    if i.external_log_offset == 0 && length > 512 * 1024 {
+        i.external_log_offset = length - 512 * 1024;
+    }
+    if length == i.external_log_offset {
+        return;
+    }
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return;
+    };
+    if file.seek(SeekFrom::Start(i.external_log_offset)).is_err() {
+        return;
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return;
+    }
+    i.external_log_offset = length;
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let kind = if lower.contains("error") || lower.contains("exception") {
+            "error"
+        } else if lower.contains("warn") || lower.contains("failed") {
+            "warning"
+        } else {
+            "info"
+        };
+        i.push(line, kind);
+    }
+}
+
+#[cfg(windows)]
 fn sync_external_terraria_process(i: &mut Inner) {
     if i.cfg.kind != "terraria" || i.cfg.loader != "terraria-vanilla" {
         return;
     }
     i.sys.refresh_processes(ProcessesToUpdate::All, true);
     let server_dir = expand(&i.cfg.server_dir);
-    let expected_parent = server_dir.to_string_lossy();
+    let expected_parent = resolved_directory(&server_dir)
+        .unwrap_or(server_dir)
+        .to_string_lossy()
+        .to_string();
     let found = i.sys.processes().iter().find_map(|(pid, process)| {
         let executable = process.exe()?;
         let parent = executable.parent()?;
+        let parent = resolved_directory(parent).ok()?;
         if parent
             .to_string_lossy()
             .eq_ignore_ascii_case(&expected_parent)
@@ -2925,6 +2996,7 @@ fn sync_external_terraria_process(i: &mut Inner) {
                 );
             }
             sync_external_terraria_players(i);
+            sync_external_terraria_log(i);
             i.pid = Some(pid);
         }
         None if i.status == Status::Online && i.stdin.is_none() && i.kill_tx.is_none() => {
@@ -2932,6 +3004,7 @@ fn sync_external_terraria_process(i: &mut Inner) {
             i.pid = None;
             i.started = None;
             i.players = 0;
+            i.external_log_offset = 0;
             i.push("TerrariaServer.exe não está mais em execução.", "muted");
         }
         None => {}
@@ -4195,34 +4268,28 @@ fn open_terraria_batch(dir: &Path) -> std::io::Result<()> {
             "start-server.bat não encontrado na pasta do servidor",
         ));
     }
+    let dir = resolved_directory(dir)?;
     let mut command = Command::new("cmd.exe");
     command
-        .args([
-            "/D",
-            "/C",
-            "start",
-            "",
-            "/WAIT",
-            "cmd.exe",
-            "/D",
-            "/K",
-            "start-server.bat",
-        ])
+        .args(["/D", "/K", "start-server.bat"])
         .current_dir(dir)
-        .creation_flags(0x08000000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        // CREATE_NEW_CONSOLE: executar o BAT na janela cmd real, sem
+        // depender do pseudo-terminal interno do ShadowPainel.
+        .creation_flags(0x00000010)
+        .stdin(Stdio::null());
     command.spawn().map(|_| ())
 }
 
 fn open_folder_in_file_manager(dir: &Path) -> std::io::Result<()> {
     let mut command = if cfg!(windows) {
+        let dir = resolved_directory(dir)?;
         let explorer = std::env::var_os("WINDIR")
             .map(|windir| PathBuf::from(windir).join("explorer.exe"))
             .unwrap_or_else(|| PathBuf::from("explorer.exe"));
         let mut command = Command::new(explorer);
-        command.arg(dir);
+        // Sem canonicalização, o Explorer abre Documentos quando o caminho
+        // configurado é relativo ou não existe no processo do desktop.
+        command.arg("/e,").arg(dir);
         command
     } else if cfg!(target_os = "macos") {
         let mut command = Command::new("open");
@@ -4248,6 +4315,12 @@ async fn open_export_folder() -> Result<Json<Value>, ApiErr> {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Falha ao preparar a pasta Downloads: {e}"),
+        )
+    })?;
+    let dir = resolved_directory(&dir).map_err(|e| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("A pasta não pôde ser resolvida: {e}"),
         )
     })?;
     open_folder_in_file_manager(&dir).map_err(|e| {
@@ -6024,6 +6097,12 @@ async fn open_content_folder(
             format!("Falha ao criar a pasta: {e}"),
         )
     })?;
+    let dir = resolved_directory(&dir).map_err(|e| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("A pasta de conteúdo não pôde ser resolvida: {e}"),
+        )
+    })?;
     open_folder_in_file_manager(&dir).map_err(|e| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -6048,6 +6127,12 @@ async fn open_server_folder(State(app): State<AppState>) -> Result<Json<Value>, 
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Falha ao criar a pasta do servidor: {e}"),
+        )
+    })?;
+    let dir = resolved_directory(&dir).map_err(|e| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("A pasta do servidor não pôde ser resolvida: {e}"),
         )
     })?;
     open_folder_in_file_manager(&dir).map_err(|e| {
@@ -6076,6 +6161,12 @@ async fn open_server_batch(State(app): State<AppState>) -> Result<Json<Value>, A
             "O BAT externo está disponível somente para o Terraria no Windows.",
         ));
     }
+    let dir = resolved_directory(&dir).map_err(|e| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("A pasta do Terraria não pôde ser resolvida: {e}"),
+        )
+    })?;
     prepare_terraria_windows_batch(&dir).map_err(|message| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -7671,10 +7762,15 @@ async fn list_worlds(State(app): State<AppState>) -> Result<Json<Vec<WorldSummar
         )
     })? {
         let path = entry.path();
-        if !path.is_dir() || path.file_name().and_then(|n| n.to_str()).is_none() {
+        if !path.is_dir() {
             continue;
         }
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let Some(name) = path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
         if name.starts_with('.')
             || name == "plugins"
             || name == "mods"
@@ -8011,8 +8107,22 @@ async fn save_server_icon(
     if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err(err(StatusCode::BAD_REQUEST, "O ícone precisa ser um PNG."));
     }
-    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
-    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    let Some(width_bytes) = bytes.get(16..20) else {
+        return Err(err(StatusCode::BAD_REQUEST, "Cabeçalho PNG incompleto."));
+    };
+    let Some(height_bytes) = bytes.get(20..24) else {
+        return Err(err(StatusCode::BAD_REQUEST, "Cabeçalho PNG incompleto."));
+    };
+    let width = u32::from_be_bytes(
+        width_bytes
+            .try_into()
+            .map_err(|_| err(StatusCode::BAD_REQUEST, "Largura PNG inválida."))?,
+    );
+    let height = u32::from_be_bytes(
+        height_bytes
+            .try_into()
+            .map_err(|_| err(StatusCode::BAD_REQUEST, "Altura PNG inválida."))?,
+    );
     if width != 64 || height != 64 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -9157,6 +9267,7 @@ struct ContentQuery {
 
 fn content_dir(base: &std::path::Path, kind: &str) -> Option<PathBuf> {
     match kind {
+        "mods" if base.join("Mods").is_dir() => Some(base.join("Mods")),
         "mods" | "plugins" | "datapacks" => Some(base.join(kind)),
         _ => None,
     }
@@ -9423,29 +9534,29 @@ async fn list_content(
             format!("Falha ao ler conteúdo: {e}"),
         )
     })? {
-        let file_meta = entry.metadata().await.ok();
-        if file_meta.as_ref().is_some_and(|m| m.is_file()) {
-            let filename = entry.file_name().to_string_lossy().into_owned();
-            if filename.starts_with('.') {
-                continue;
-            }
-            let stored = metadata.get(&filename);
-            let version_number = stored
-                .and_then(|item| item.version_number.clone())
-                .or_else(|| Some(filename.trim_end_matches(".jar").to_string()));
-
-            items.push(ContentItem {
-                filename,
-                size: file_meta.unwrap().len(),
-                title: stored.and_then(|item| item.title.clone()),
-                kind: kind.clone(),
-                project_id: stored.map(|item| item.project_id.clone()),
-                version_number: version_number.clone(),
-                icon_url: stored.and_then(|item| item.icon_url.clone()),
-                installed_version: version_number,
-                source: stored.map(|item| item.source.clone()),
-            });
+        let Some(file_meta) = entry.metadata().await.ok().filter(|m| m.is_file()) else {
+            continue;
+        };
+        let filename = entry.file_name().to_string_lossy().into_owned();
+        if filename.starts_with('.') {
+            continue;
         }
+        let stored = metadata.get(&filename);
+        let version_number = stored
+            .and_then(|item| item.version_number.clone())
+            .or_else(|| Some(filename.trim_end_matches(".jar").to_string()));
+
+        items.push(ContentItem {
+            filename,
+            size: file_meta.len(),
+            title: stored.and_then(|item| item.title.clone()),
+            kind: kind.clone(),
+            project_id: stored.map(|item| item.project_id.clone()),
+            version_number: version_number.clone(),
+            icon_url: stored.and_then(|item| item.icon_url.clone()),
+            installed_version: version_number,
+            source: stored.map(|item| item.source.clone()),
+        });
     }
     items.sort_by_key(|a| a.filename.to_lowercase());
     Ok(Json(json!({"items": items})))
@@ -9508,7 +9619,12 @@ async fn upload_content(
             },
         ));
     }
-    let dir = content_dir(&base, "mods").expect("mods é um diretório válido");
+    let dir = content_dir(&base, "mods").ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "A pasta de mods do Terraria não pôde ser determinada.",
+        )
+    })?;
     tokio::fs::create_dir_all(&dir).await.map_err(|e| {
         err(
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.10.50';
+  const APP_VERSION = '1.0.0';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -2451,6 +2451,7 @@
             {#if server.external_console}
               <div class="friendly-log"><span>⌁</span><b>Modo externo do Windows: abra o start-server.bat. O ShadowPainel apenas monitora processo, RAM, CPU e estado do servidor.</b></div>
             {/if}
+            <div class="friendly-log playit-callout"><span>↗</span><b>Jogue com amigos usando o Playit: instale o agente nesta mesma máquina, crie um túnel para a porta local {props.server_port || 25565} e compartilhe o endereço público. Seus amigos não precisam instalar o agente e você não precisa abrir portas no roteador.</b></div>
             <div class="console" bind:this={consoleEl} on:scroll={handleConsoleScroll}>
               {#each filteredLogs as log}
                 <div class="log">
@@ -3023,7 +3024,7 @@
          </div>
          <div class="setup-note">
            <b>Como usar</b>
-           <span>Instale o agente oficial, inicie-o e conclua a vinculação no navegador. Depois crie no Playit um túnel Minecraft Java apontando para <code>127.0.0.1:{props.server_port || 25565}</code>. O endereço público e as configurações do túnel continuam sendo gerenciados no painel do Playit.</span>
+           <span>O agente precisa rodar nesta mesma máquina do servidor. Instale-o, conclua a vinculação no navegador e crie um túnel TCP apontando para <code>127.0.0.1:{props.server_port || 25565}</code>. Não abra portas no roteador: o Playit faz o encaminhamento. Amigos entram pelo endereço público e não precisam instalar o agente.</span>
          </div>
          <div class="setup-note">
            <b>Jogar com amigos</b>

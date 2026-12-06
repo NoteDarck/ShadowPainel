@@ -2,7 +2,7 @@
 pkgname=shadowpainel-git
 pkgver=r1
 pkgrel=1
-pkgdesc='Painel local em Rust para configurar servidores Minecraft'
+pkgdesc='Painel local em Rust para administrar servidores Minecraft e Terraria'
 arch=('x86_64' 'aarch64')
 url='https://github.com/NoteDarck/ShadowPainel'
 license=('MIT')

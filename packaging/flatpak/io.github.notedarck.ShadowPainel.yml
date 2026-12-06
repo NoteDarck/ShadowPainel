@@ -1,0 +1,28 @@
+app-id: io.github.notedarck.ShadowPainel
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: shadowpainel-desktop
+finish-args:
+  - --share=network
+  - --socket=x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.portal.OpenURI
+  - --env=GDK_BACKEND=x11;wayland
+modules:
+  - name: shadowpainel
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 desktop/target/release/shadowpainel-desktop /app/bin/shadowpainel-desktop
+      - install -Dm755 backend/target/release/shadowpainel /app/lib/shadowpainel/shadowpainel-core
+      - mkdir -p /app/share/shadowpainel/frontend
+      - cp -a frontend/dist/. /app/share/shadowpainel/frontend/
+      - install -Dm644 packaging/flatpak/io.github.notedarck.ShadowPainel.desktop /app/share/applications/io.github.notedarck.ShadowPainel.desktop
+      - install -Dm644 packaging/flatpak/io.github.notedarck.ShadowPainel.metainfo.xml /app/share/metainfo/io.github.notedarck.ShadowPainel.metainfo.xml
+      - install -Dm644 packaging/shadowpainel.svg /app/share/icons/hicolor/scalable/apps/io.github.notedarck.ShadowPainel.svg
+    sources:
+      - type: dir
+        path: ../..
