@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.0";
+const APP_VERSION: &str = "0.11.1";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4230,30 +4230,47 @@ fn show_console_window(command: &mut Command) {
 fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
     prepare_terraria_server_config(dir)?;
     let batch = dir.join("start-server.bat");
+    let panel_batch = dir.join("ShadowPainel-Terraria.bat");
+    // O BAT usa a janela real do Windows. Não limpe a tela nem reinicie em
+    // loop: ambos escondem a mensagem real quando o Terraria falha antes
+    // de iniciar (XNA, DLL, permissões ou configuração inválida).
+    let content = concat!(
+        "@echo on\r\n",
+        "title Terraria Server - ShadowPainel\r\n",
+        "pushd \"%~dp0\"\r\n",
+        "echo.\r\n",
+        "echo ShadowPainel: iniciando TerrariaServer.exe\r\n",
+        "echo Pasta: %CD%\r\n",
+        "if not exist \"TerrariaServer.exe\" (\r\n",
+        "  echo ERRO: TerrariaServer.exe nao foi encontrado nesta pasta.\r\n",
+        "  pause\r\n",
+        "  exit /b 1\r\n",
+        ")\r\n",
+        "if not exist \"serverconfig.txt\" (\r\n",
+        "  echo ERRO: serverconfig.txt nao foi encontrado nesta pasta.\r\n",
+        "  pause\r\n",
+        "  exit /b 1\r\n",
+        ")\r\n",
+        "echo.\r\n",
+        "TerrariaServer.exe -config serverconfig.txt\r\n",
+        "set SERVER_EXIT=%ERRORLEVEL%\r\n",
+        "echo.\r\n",
+        "echo TerrariaServer.exe encerrou com codigo %SERVER_EXIT%.\r\n",
+        "echo O console permanecera aberto para leitura do erro.\r\n",
+        "pause\r\n",
+        "popd\r\n",
+    );
     if !batch.is_file() {
-        // Conteúdo do start-server.bat distribuído no servidor dedicado oficial
-        // Terraria 1.4.6.1. O loop e o cls são intencionais: o próprio Terraria
-        // controla a tela e o BAT reinicia o processo se ele sair.
-        let content = concat!(
-            "@echo off\r\n",
-            "cls\r\n",
-            ":start\r\n",
-            "TerrariaServer.exe -config serverconfig.txt\r\n",
-            "@echo.\r\n",
-            "@echo Restarting server...\r\n",
-            "@echo.\r\n",
-            "goto start\r\n",
-        );
         fs::write(&batch, content).map_err(|error| {
             format!("não foi possível criar o start-server.bat oficial do Terraria: {error}")
         })?;
     }
-    // Também deixa uma cópia identificada pelo painel, sem alterar o BAT
-    // oficial usado na inicialização.
-    fs::copy(&batch, dir.join("ShadowPainel-Terraria.bat")).map_err(|error| {
-        format!("não foi possível copiar o start-server.bat do Terraria: {error}")
+    // A cópia do painel é sempre regenerada para corrigir instalações antigas,
+    // mas o start-server.bat oficial nunca é sobrescrito quando já existe.
+    fs::write(&panel_batch, content).map_err(|error| {
+        format!("não foi possível criar o BAT diagnóstico do ShadowPainel: {error}")
     })?;
-    Ok(batch)
+    Ok(panel_batch)
 }
 
 #[cfg(not(windows))]
@@ -4261,7 +4278,7 @@ fn hide_console_window(_command: &mut Command) {}
 
 #[cfg(windows)]
 fn open_terraria_batch(dir: &Path) -> std::io::Result<()> {
-    let batch = dir.join("start-server.bat");
+    let batch = dir.join("ShadowPainel-Terraria.bat");
     if !batch.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
@@ -4271,12 +4288,11 @@ fn open_terraria_batch(dir: &Path) -> std::io::Result<()> {
     let dir = resolved_directory(dir)?;
     let mut command = Command::new("cmd.exe");
     command
-        .args(["/D", "/K", "start-server.bat"])
+        .args(["/D", "/K", "ShadowPainel-Terraria.bat"])
         .current_dir(dir)
         // CREATE_NEW_CONSOLE: executar o BAT na janela cmd real, sem
-        // depender do pseudo-terminal interno do ShadowPainel.
-        .creation_flags(0x00000010)
-        .stdin(Stdio::null());
+        // substituir os handles de entrada/saída que o console fornece.
+        .creation_flags(0x00000010);
     command.spawn().map(|_| ())
 }
 
@@ -5207,7 +5223,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             // o parsing frágil de um caminho completo entre aspas no cmd.exe.
             debug_assert_eq!(
                 batch.file_name(),
-                Some(std::ffi::OsStr::new("start-server.bat"))
+                Some(std::ffi::OsStr::new("ShadowPainel-Terraria.bat"))
             );
             // O primeiro cmd é invisível e só chama o comando nativo `start`.
             // O `start` cria o segundo cmd com uma console independente, como
@@ -5217,7 +5233,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             cmd.args([
                 "/D",
                 "/C",
-                "start \"\" /WAIT cmd.exe /D /K start-server.bat",
+                "start \"\" /WAIT cmd.exe /D /K ShadowPainel-Terraria.bat",
             ])
             .current_dir(&dir)
             .creation_flags(0x08000000);
@@ -12752,7 +12768,7 @@ mod tests {
     #[test]
     fn compares_update_versions() {
         assert!(version_parts("0.10.0") > version_parts("0.9.9"));
-        assert!(version_parts("v0.11.0") > version_parts("0.10.99"));
+        assert!(version_parts("v0.11.1") > version_parts("0.10.99"));
         assert_eq!(version_parts("0.9.2"), (0, 9, 2));
     }
 
