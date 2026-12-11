@@ -5067,9 +5067,26 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     };
     #[cfg(windows)]
     if is_terraria {
-        let mut i = app.0.lock().await;
-        if i.cfg.loader == "terraria-vanilla" {
-            let dir = expand(&i.cfg.server_dir);
+        let (loader, dir) = {
+            let i = app.0.lock().await;
+            (i.cfg.loader.clone(), expand(&i.cfg.server_dir))
+        };
+        if loader == "terraria-vanilla" {
+            ensure_terraria_xna(&dir).await.map_err(|error| {
+                err(
+                    StatusCode::PRECONDITION_FAILED,
+                    format!("Não foi possível preparar o Terraria: {error}"),
+                )
+            })?;
+            {
+                let i = app.0.lock().await;
+                if i.status != Status::Offline {
+                    return Err(err(
+                        StatusCode::CONFLICT,
+                        "O servidor mudou de estado enquanto o Microsoft XNA Framework era preparado.",
+                    ));
+                }
+            }
             prepare_terraria_windows_batch(&dir).map_err(|error| {
                 err(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -5082,6 +5099,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
                     format!("Não foi possível abrir o start-server.bat: {error}"),
                 )
             })?;
+            let mut i = app.0.lock().await;
             i.push(
                 "start-server.bat aberto em uma janela real do Windows. O ShadowPainel apenas acompanha o processo e os recursos.",
                 "success",
@@ -5121,16 +5139,6 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             "Aceite a EULA antes de iniciar.",
         ));
     }
-    #[cfg(windows)]
-    if i.cfg.kind == "terraria" && i.cfg.loader == "terraria-vanilla" {
-        ensure_terraria_xna(&dir).await.map_err(|error| {
-            err(
-                StatusCode::PRECONDITION_FAILED,
-                format!("Não foi possível preparar o Terraria: {error}"),
-            )
-        })?;
-    }
-
     let mut cmd;
     let is_terraria = i.cfg.kind == "terraria";
     #[cfg(windows)]
