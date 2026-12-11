@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://img.shields.io/badge/version-0.11.2-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
+<img src="https://img.shields.io/badge/version-0.11.3-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
 <img src="https://img.shields.io/badge/Rust-1.80+-dea584?style=flat-square&logo=rust&logoColor=080a10&labelColor=080a10" alt="Rust"/>
 <img src="https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=080a10&labelColor=080a10" alt="Svelte"/>
 <img src="https://img.shields.io/badge/Axum-0.8-8d5dff?style=flat-square&labelColor=080a10" alt="Axum"/>
@@ -124,7 +124,7 @@ A execução local de servidores Minecraft no Android, usando PRoot ou outro run
 
 As configurações são gravadas localmente em `~/.shadowpainel/config.json` por substituição atômica. Isso evita deixar um JSON parcialmente escrito após queda de energia ou encerramento inesperado.
 
-Na versão `0.11.2`, o Terraria vanilla no Windows prepara e valida o Microsoft XNA Framework 4.0 antes de abrir o `ShadowPainel-Terraria.bat` na janela real do `cmd.exe`, evitando o erro `Microsoft.Xna.Framework, Version=4.0.0.0` por inicialização fora de ordem. A troca entre perfis preserva o console de cada servidor durante a sessão, mas o núcleo ainda executa um processo Java por vez; servidores não selecionados aparecem offline até que o usuário os inicie quando estiverem ativos.
+Na versão `0.11.3`, o Terraria vanilla no Windows prepara e valida o Microsoft XNA Framework 4.0 antes de abrir o `ShadowPainel-Terraria.bat` na janela real do `cmd.exe`, evitando o erro `Microsoft.Xna.Framework, Version=4.0.0.0` por inicialização fora de ordem. A troca entre perfis preserva o console de cada servidor durante a sessão, mas o núcleo ainda executa um processo Java por vez; servidores não selecionados aparecem offline até que o usuário os inicie quando estiverem ativos.
 
 ## 🚀 Rodar para testar
 
