@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.1";
+const APP_VERSION: &str = "0.11.4";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4238,24 +4238,33 @@ fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
         "@echo on\r\n",
         "title Terraria Server - ShadowPainel\r\n",
         "pushd \"%~dp0\"\r\n",
+        "set \"SHADOWPAINEL_LOG=%~dp0ShadowPainel-Terraria-startup.log\"\r\n",
+        ">\"%SHADOWPAINEL_LOG%\" echo ShadowPainel Terraria diagnostico\r\n",
+        ">>\"%SHADOWPAINEL_LOG%\" echo Data: %DATE% %TIME%\r\n",
+        ">>\"%SHADOWPAINEL_LOG%\" echo Pasta: %CD%\r\n",
         "echo.\r\n",
         "echo ShadowPainel: iniciando TerrariaServer.exe\r\n",
         "echo Pasta: %CD%\r\n",
+        ">>\"%SHADOWPAINEL_LOG%\" echo TerrariaServer.exe sera executado com serverconfig.txt\r\n",
         "if not exist \"TerrariaServer.exe\" (\r\n",
         "  echo ERRO: TerrariaServer.exe nao foi encontrado nesta pasta.\r\n",
+        "  >>\"%SHADOWPAINEL_LOG%\" echo ERRO: TerrariaServer.exe nao foi encontrado nesta pasta.\r\n",
         "  pause\r\n",
         "  exit /b 1\r\n",
         ")\r\n",
         "if not exist \"serverconfig.txt\" (\r\n",
         "  echo ERRO: serverconfig.txt nao foi encontrado nesta pasta.\r\n",
+        "  >>\"%SHADOWPAINEL_LOG%\" echo ERRO: serverconfig.txt nao foi encontrado nesta pasta.\r\n",
         "  pause\r\n",
         "  exit /b 1\r\n",
         ")\r\n",
         "echo.\r\n",
         "TerrariaServer.exe -config serverconfig.txt\r\n",
         "set SERVER_EXIT=%ERRORLEVEL%\r\n",
+        ">>\"%SHADOWPAINEL_LOG%\" echo TerrariaServer.exe encerrou com codigo %SERVER_EXIT% em %DATE% %TIME%\r\n",
         "echo.\r\n",
         "echo TerrariaServer.exe encerrou com codigo %SERVER_EXIT%.\r\n",
+        "echo Diagnostico salvo em: %SHADOWPAINEL_LOG%\r\n",
         "echo O console permanecera aberto para leitura do erro.\r\n",
         "pause\r\n",
         "popd\r\n",
