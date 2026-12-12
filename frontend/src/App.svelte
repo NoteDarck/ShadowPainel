@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.11.1';
+  const APP_VERSION = '0.11.5';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -3721,7 +3721,7 @@
 
           <div class="setup-note">
             <b>{setup.kind === 'terraria' ? 'Depois da instalação' : 'Depois da instalação'}</b>
-            <span>{setup.kind === 'terraria' ? 'No Windows, abra o start-server.bat oficial na janela real do Terraria; o ShadowPainel monitora o processo, RAM, CPU e jogadores. No Linux, o painel continua controlando o console. No modo tModLoader, coloque os arquivos .tmod na pasta Mods do servidor.' : (setup.loader === 'forge' ? 'Para o Forge, o painel escolhe automaticamente a versão recomendada para o Minecraft selecionado. ' : '') + 'Você poderá administrar mods, plugins e datapacks na área de conteúdo, escolhendo entre Modrinth e CurseForge.'}</span>
+          <span>{setup.kind === 'terraria' ? 'O ShadowPainel controla o Terraria pelo console integrado, capturando saída, erros e comandos. O BAT continua disponível na pasta do servidor para diagnóstico/manual. No modo tModLoader, coloque os arquivos .tmod na pasta Mods do servidor.' : (setup.loader === 'forge' ? 'Para o Forge, o painel escolhe automaticamente a versão recomendada para o Minecraft selecionado. ' : '') + 'Você poderá administrar mods, plugins e datapacks na área de conteúdo, escolhendo entre Modrinth e CurseForge.'}</span>
           </div>
 
           <div class="setup-import">

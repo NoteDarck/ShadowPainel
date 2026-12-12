@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.4";
+const APP_VERSION: &str = "0.11.5";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -4825,28 +4825,12 @@ async fn start_parallel(
     let is_terraria = profile.kind == "terraria";
     #[cfg(windows)]
     if is_terraria && profile.loader == "terraria-vanilla" {
-        prepare_terraria_windows_batch(&dir).map_err(|error| {
+        ensure_terraria_xna(&dir).await.map_err(|error| {
             err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Falha ao preparar o arquivo BAT do Terraria: {error}"),
+                StatusCode::PRECONDITION_FAILED,
+                format!("Não foi possível preparar o Terraria: {error}"),
             )
         })?;
-        open_terraria_batch(&dir).map_err(|error| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Não foi possível abrir o start-server.bat: {error}"),
-            )
-        })?;
-        let target = profile.server_dir.clone();
-        let mut i = app.0.lock().await;
-        push_parallel_log(
-            &mut i,
-            &target,
-            "start-server.bat aberto em uma janela real do Windows; o painel fará apenas o monitoramento.".into(),
-        );
-        return Ok(Json(
-            json!({"ok": true, "server_dir": target, "status": "external"}),
-        ));
     }
     #[cfg(windows)]
     if is_terraria && profile.loader == "terraria-tmodloader" {
@@ -5087,33 +5071,6 @@ async fn start(State(app): State<AppState>) -> ApiResult {
                     format!("Não foi possível preparar o Terraria: {error}"),
                 )
             })?;
-            {
-                let i = app.0.lock().await;
-                if i.status != Status::Offline {
-                    return Err(err(
-                        StatusCode::CONFLICT,
-                        "O servidor mudou de estado enquanto o Microsoft XNA Framework era preparado.",
-                    ));
-                }
-            }
-            prepare_terraria_windows_batch(&dir).map_err(|error| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Falha ao preparar o arquivo BAT do Terraria: {error}"),
-                )
-            })?;
-            open_terraria_batch(&dir).map_err(|error| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Não foi possível abrir o start-server.bat: {error}"),
-                )
-            })?;
-            let mut i = app.0.lock().await;
-            i.push(
-                "start-server.bat aberto em uma janela real do Windows. O ShadowPainel apenas acompanha o processo e os recursos.",
-                "success",
-            );
-            return Ok(Json(view(&mut i)));
         }
     }
     let java_path = if is_terraria {
@@ -5201,7 +5158,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             .arg(format!("-Xmx{}G", i.cfg.memory_limit_gb))
             .arg("-Dfile.encoding=UTF-8");
     }
-    if is_terraria && i.cfg.loader == "terraria-vanilla" && !cfg!(windows) {
+    if is_terraria && i.cfg.loader == "terraria-vanilla" {
         let config = prepare_terraria_server_config(&dir).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -5222,49 +5179,11 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         Launch::Native(native) => native,
     };
 
-    let native_terraria_console =
-        cfg!(windows) && is_terraria && i.cfg.loader == "terraria-vanilla";
-    if native_terraria_console {
-        #[cfg(windows)]
-        {
-            let batch = prepare_terraria_windows_batch(&dir).map_err(|error| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Falha ao criar o arquivo BAT do Terraria: {error}"),
-                )
-            })?;
-            cmd = Command::new("cmd.exe");
-            // O BAT oficial usa caminhos relativos para TerrariaServer.exe e
-            // serverconfig.txt. Executá-lo pelo nome, com o diretório de
-            // trabalho correto, reproduz o duplo clique no Explorer e evita
-            // o parsing frágil de um caminho completo entre aspas no cmd.exe.
-            debug_assert_eq!(
-                batch.file_name(),
-                Some(std::ffi::OsStr::new("ShadowPainel-Terraria.bat"))
-            );
-            // O primeiro cmd é invisível e só chama o comando nativo `start`.
-            // O `start` cria o segundo cmd com uma console independente, como
-            // o Explorer faz ao abrir um BAT. O /WAIT mantém este processo
-            // aguardando a janela real para o painel ainda poder acompanhar
-            // e encerrar a árvore do servidor.
-            cmd.args([
-                "/D",
-                "/C",
-                "start \"\" /WAIT cmd.exe /D /K ShadowPainel-Terraria.bat",
-            ])
-            .current_dir(&dir)
-            .creation_flags(0x08000000);
-        }
-        // O processo intermediário não deve herdar handles do aplicativo GUI.
-        // A janela visível pertence ao segundo cmd criado pelo `start`.
-        cmd.kill_on_drop(false);
-    } else {
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        hide_console_window(&mut cmd);
-    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    hide_console_window(&mut cmd);
 
     let target = i.cfg.server_dir.clone();
     let mut child = cmd.spawn().map_err(|e| {
@@ -5293,10 +5212,10 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     i.started = Some(Utc::now());
     i.players = 0;
     i.e4all_link = None;
-    if native_terraria_console {
+    if is_terraria {
         i.push(
             format!(
-                "Iniciando o start-server.bat oficial no diretório do Terraria com serverconfig.txt ({launch_name})."
+                "Iniciando Terraria com console integrado (stdin/stdout/stderr capturados) usando {launch_name}."
             ),
             "success",
         );
@@ -5312,26 +5231,8 @@ async fn stop(State(app): State<AppState>) -> ApiResult {
     if i.status != Status::Online {
         return Err(err(StatusCode::CONFLICT, "O servidor não está online"));
     }
-    if cfg!(windows) && i.cfg.kind == "terraria" && i.cfg.loader == "terraria-vanilla" {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "O Terraria Windows está sendo executado pelo BAT. Feche o console real do Windows para parar o servidor.",
-        ));
-    }
     i.status = Status::Stopping;
-    if i.stdin.is_none()
-        && cfg!(windows)
-        && i.cfg.kind == "terraria"
-        && i.cfg.loader == "terraria-vanilla"
-    {
-        i.push(
-            "Fechando o console real do Terraria Windows com segurança…",
-            "warning",
-        );
-        if let Some(tx) = i.kill_tx.take() {
-            let _ = tx.send(());
-        }
-    } else if let Err(e) = send_line(&mut i, "stop").await {
+    if let Err(e) = send_line(&mut i, "stop").await {
         i.push(
             format!("Não foi possível enviar stop ao Terraria: {e}"),
             "error",
