@@ -50,10 +50,10 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.7";
+const APP_VERSION: &str = "0.11.8";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
-const MAX_LOGS: usize = 500;
+const MAX_LOGS: usize = 5_000;
 const MAX_SERVER_JAR_BYTES: usize = 256 * 1024 * 1024;
 const MAX_SERVER_EXPORT_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const MAX_SERVER_EXPORT_UNCOMPRESSED: u64 = 64 * 1024 * 1024 * 1024;

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.11.7';
+  const APP_VERSION = '0.11.8';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -202,12 +202,13 @@
   const terrariaCommandSuggestions = ['help','playing','save','exit','exit-nosave','say ','dawn','noon','dusk','midnight'];
   let consoleQuery = '';
   let consoleViewHidden = false;
+  let newConsoleLines = 0;
   let booted = false;
 
   $: filteredLogs = (consoleViewHidden ? [] : server.logs).filter(log => logFilter === 'all'
     || (logFilter === 'warning' && log.kind === 'warning')
     || (logFilter === 'error' && log.kind === 'error')
-    || (logFilter === 'player' && /joined the game|left the game|<[^>]+>/.test(log.text)))
+    || (logFilter === 'player' && /joined the game|left the game| entrou\b| saiu\b|<[^>]+>/.test(log.text)))
     .filter(log => !consoleQuery.trim() || `${log.time} ${log.text}`.toLowerCase().includes(consoleQuery.trim().toLowerCase()));
   $: activeCommandSuggestions = server.kind === 'terraria' ? terrariaCommandSuggestions : commandSuggestions;
 
@@ -376,6 +377,7 @@
   }
   function scrollConsoleToEnd() {
     consolePinned = true;
+    newConsoleLines = 0;
     requestAnimationFrame(() => { if (consoleEl) consoleEl.scrollTop = consoleEl.scrollHeight; });
   }
   async function copyConsole() {
@@ -1049,6 +1051,16 @@
   async function refresh() {
     try {
       const fresh = await api<Server>('/state');
+      const previousLogs = server.logs;
+      const previousTail = previousLogs[previousLogs.length - 1];
+      const freshTail = fresh.logs[fresh.logs.length - 1];
+      const hasNewConsoleLine = !!freshTail && (!previousTail
+        || freshTail.time !== previousTail.time
+        || freshTail.text !== previousTail.text);
+      if (hasNewConsoleLine) {
+        if (consolePinned) newConsoleLines = 0;
+        else newConsoleLines = Math.min(999, newConsoleLines + Math.max(1, fresh.logs.length - previousLogs.length));
+      }
       const editingServerConfig = activeTab === 'config' && configSection === 'server';
       server = editingServerConfig
         ? {
@@ -2445,6 +2457,11 @@
                 <div class:paused={!consolePinned} class="live"><span></span> {consolePinned ? 'AO VIVO' : 'PAUSADO'}</div>
               </div>
             </div>
+            {#if !consolePinned && newConsoleLines > 0}
+              <button class="new-logs" on:click={scrollConsoleToEnd}>
+                {newConsoleLines} nova(s) mensagem(ns) · voltar ao final ↓
+              </button>
+            {/if}
             {#if lastFriendlyLog}
               <div class="friendly-log"><span>✦</span><b>{lastFriendlyLog}</b></div>
             {/if}

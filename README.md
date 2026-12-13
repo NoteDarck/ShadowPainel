@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://img.shields.io/badge/version-0.11.7-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
+<img src="https://img.shields.io/badge/version-0.11.8-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
 <img src="https://img.shields.io/badge/Rust-1.80+-dea584?style=flat-square&logo=rust&logoColor=080a10&labelColor=080a10" alt="Rust"/>
 <img src="https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=080a10&labelColor=080a10" alt="Svelte"/>
 <img src="https://img.shields.io/badge/Axum-0.8-8d5dff?style=flat-square&labelColor=080a10" alt="Axum"/>
@@ -124,7 +124,7 @@ A execução local de servidores Minecraft no Android, usando PRoot ou outro run
 
 As configurações são gravadas localmente em `~/.shadowpainel/config.json` por substituição atômica. Isso evita deixar um JSON parcialmente escrito após queda de energia ou encerramento inesperado.
 
-Na versão `0.11.7`, o Terraria vanilla no Windows prepara e valida o Microsoft XNA Framework 4.0 e inicia `TerrariaServer.exe` diretamente pelo Rust, sem janela externa, com stdin/stdout/stderr capturados no console integrado. No primeiro início, sem um mundo existente, o menu original do Terraria aparece para escolher tamanho, dificuldade e tipo de corrupção; depois, o mundo escolhido inicia automaticamente. A contagem de jogadores reconhece os eventos dos logs em português e inglês. O `ShadowPainel-Terraria.bat` permanece disponível somente para diagnóstico/manual. A troca entre perfis preserva o console de cada servidor durante a sessão, mas o núcleo ainda executa um processo Java por vez; servidores não selecionados aparecem offline até que o usuário os inicie quando estiverem ativos.
+Na versão `0.11.8`, o Terraria vanilla no Windows prepara e valida o Microsoft XNA Framework 4.0 e inicia `TerrariaServer.exe` diretamente pelo Rust, sem janela externa, com stdin/stdout/stderr capturados no console integrado. No primeiro início, sem um mundo existente, o menu original do Terraria aparece para escolher tamanho, dificuldade e tipo de corrupção; depois, o mundo escolhido inicia automaticamente. A contagem de jogadores reconhece os eventos dos logs em português e inglês. O `ShadowPainel-Terraria.bat` permanece disponível somente para diagnóstico/manual. A troca entre perfis preserva o console de cada servidor durante a sessão, mas o núcleo ainda executa um processo Java por vez; servidores não selecionados aparecem offline até que o usuário os inicie quando estiverem ativos.
 
 ## 🚀 Rodar para testar
 
