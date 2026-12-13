@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.6";
+const APP_VERSION: &str = "0.11.7";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -1157,13 +1157,17 @@ fn prepare_terraria_server_config(dir: &Path) -> Result<PathBuf, String> {
         .filter(|name| !name.trim().is_empty())
         .unwrap_or("ShadowPainel");
     let mut config = format!(
-        "world={}\nworldpath={}\nworldname={}\nmaxplayers=8\nport=7777\nupnp=0\nlanguage=pt-BR\n",
-        world_path.display(),
-        worlds_dir.display(),
-        world_name
+        "worldpath={}\nmaxplayers=8\nport=7777\nupnp=0\nlanguage=pt-BR\n",
+        worlds_dir.display()
     );
-    if !world_path.is_file() {
-        config.push_str("autocreate=2\ndifficulty=0\n");
+    if world_path.is_file() {
+        config = format!(
+            "world={}\nworldpath={}\nworldname={}\n{}",
+            world_path.display(),
+            worlds_dir.display(),
+            world_name,
+            config
+        );
     }
     let config_path = dir.join("serverconfig.txt");
     fs::write(&config_path, config)
@@ -3063,13 +3067,32 @@ fn log_kind(line: &str) -> &'static str {
     }
 }
 
+fn player_event(line: &str) -> Option<bool> {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains(" joined the game")
+        || lower.contains(" has joined")
+        || lower.contains(" entrou")
+    {
+        Some(true)
+    } else if lower.contains(" left the game")
+        || lower.contains(" has left")
+        || lower.contains(" saiu")
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn push_process_line(i: &mut Inner, server_dir: &str, raw_line: String) {
     let line = strip_ansi(&raw_line);
     if i.cfg.server_dir == server_dir {
-        if line.contains(" joined the game") {
-            i.players += 1;
-        } else if line.contains(" left the game") {
-            i.players = i.players.saturating_sub(1);
+        if let Some(joined) = player_event(&line) {
+            if joined {
+                i.players += 1;
+            } else {
+                i.players = i.players.saturating_sub(1);
+            }
         }
         if let Some(link) = extract_e4all_link(&line) {
             i.e4all_link = Some(link);
@@ -3079,10 +3102,12 @@ fn push_process_line(i: &mut Inner, server_dir: &str, raw_line: String) {
         i.push(line.clone(), log_kind(&line));
     } else {
         if let Some(process) = i.parallel.get_mut(server_dir) {
-            if line.contains(" joined the game") {
-                process.players += 1;
-            } else if line.contains(" left the game") {
-                process.players = process.players.saturating_sub(1);
+            if let Some(joined) = player_event(&line) {
+                if joined {
+                    process.players += 1;
+                } else {
+                    process.players = process.players.saturating_sub(1);
+                }
             }
             if let Some(link) = extract_e4all_link(&line) {
                 process.e4all_link = Some(link);
@@ -12578,10 +12603,10 @@ mod tests {
     use super::{
         copy_tree_blocking, create_server_export_blocking, extract_e4all_link,
         extract_server_export_blocking, infer_loader, java_major_for_version, looks_like_jar,
-        new_trash_token, offline_uuid, parse_java_major, qr_svg,
-        read_server_export_manifest_blocking, terraria_download_url, terraria_prefix,
-        terraria_version_code, update_checksum_from_sums, validate_server_dir_value, version_parts,
-        ServerExportManifest,
+        new_trash_token, offline_uuid, parse_java_major, player_event,
+        prepare_terraria_server_config, qr_svg, read_server_export_manifest_blocking,
+        terraria_download_url, terraria_prefix, terraria_version_code, update_checksum_from_sums,
+        validate_server_dir_value, version_parts, ServerExportManifest,
     };
 
     #[test]
@@ -12618,6 +12643,36 @@ mod tests {
     #[test]
     fn ignores_unrelated_lines() {
         assert_eq!(extract_e4all_link("Domain assigned: exemplo.com"), None);
+    }
+
+    #[test]
+    fn recognizes_portuguese_and_english_player_events() {
+        assert_eq!(player_event("NoteDarckBr entrou."), Some(true));
+        assert_eq!(player_event("NoteDarckBr saiu."), Some(false));
+        assert_eq!(player_event("NoteDarckBr joined the game"), Some(true));
+        assert_eq!(player_event("NoteDarckBr left the game"), Some(false));
+        assert_eq!(player_event("Aguardando na porta 7777"), None);
+    }
+
+    #[test]
+    fn first_terraria_config_keeps_world_creation_menu() {
+        let root = std::env::temp_dir().join(format!(
+            "shadowpainel-terraria-config-{}",
+            new_trash_token()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let config_path = prepare_terraria_server_config(&root).unwrap();
+        let config = std::fs::read_to_string(config_path).unwrap();
+        assert!(!config.contains("autocreate="));
+        assert!(!config.contains("world="));
+
+        let worlds = root.join("Worlds");
+        std::fs::write(worlds.join("survival.wld"), b"world").unwrap();
+        let config_path = prepare_terraria_server_config(&root).unwrap();
+        let config = std::fs::read_to_string(config_path).unwrap();
+        assert!(config.contains("world="));
+        assert!(!config.contains("autocreate="));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
