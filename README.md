@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://img.shields.io/badge/version-0.11.5-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
+<img src="https://img.shields.io/badge/version-0.11.6-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
 <img src="https://img.shields.io/badge/Rust-1.80+-dea584?style=flat-square&logo=rust&logoColor=080a10&labelColor=080a10" alt="Rust"/>
 <img src="https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=080a10&labelColor=080a10" alt="Svelte"/>
 <img src="https://img.shields.io/badge/Axum-0.8-8d5dff?style=flat-square&labelColor=080a10" alt="Axum"/>
@@ -124,7 +124,7 @@ A execução local de servidores Minecraft no Android, usando PRoot ou outro run
 
 As configurações são gravadas localmente em `~/.shadowpainel/config.json` por substituição atômica. Isso evita deixar um JSON parcialmente escrito após queda de energia ou encerramento inesperado.
 
-Na versão `0.11.5`, o Terraria vanilla no Windows prepara e valida o Microsoft XNA Framework 4.0 antes de abrir o `ShadowPainel-Terraria.bat` na janela real do `cmd.exe`, evitando o erro `Microsoft.Xna.Framework, Version=4.0.0.0` por inicialização fora de ordem. A troca entre perfis preserva o console de cada servidor durante a sessão, mas o núcleo ainda executa um processo Java por vez; servidores não selecionados aparecem offline até que o usuário os inicie quando estiverem ativos.
+Na versão `0.11.6`, o Terraria vanilla no Windows prepara e valida o Microsoft XNA Framework 4.0 e inicia `TerrariaServer.exe` diretamente pelo Rust, sem janela externa, com stdin/stdout/stderr capturados no console integrado. O `ShadowPainel-Terraria.bat` permanece disponível somente para diagnóstico/manual. A troca entre perfis preserva o console de cada servidor durante a sessão, mas o núcleo ainda executa um processo Java por vez; servidores não selecionados aparecem offline até que o usuário os inicie quando estiverem ativos.
 
 ## 🚀 Rodar para testar
 
@@ -153,8 +153,8 @@ A partir da versão 0.11.0, o assistente de criação também oferece servidores
 
 Se a Steam estiver instalada, o assistente detecta Terraria (AppID 105600) e tModLoader (AppID 1281930), mostra a build local e pode copiar os arquivos atuais para o servidor. No modo tModLoader, o painel também abre a Steam Workshop pelo protocolo do cliente Steam e permite enviar arquivos `.tmod`, `install.txt` e `enabled.json` para a pasta `Mods`.
 
-O pacote vanilla é obtido de [terraria.org](https://terraria.org/api/download/pc-dedicated-server/terraria-server-1461.zip), seguindo as instruções da [página oficial de servidores da Terraria Wiki](https://terraria.wiki.gg/wiki/Server). O modo com mods usa o [repositório oficial do tModLoader](https://github.com/tModLoader/tModLoader/releases) e o asset `tModLoader.zip` do release mais recente. No Linux, o painel administra o launcher pelo console interno; no Windows vanilla, abre o BAT em uma janela cmd real para preservar a entrada interativa. Não é necessário instalar Java para Terraria.
+O pacote vanilla é obtido de [terraria.org](https://terraria.org/api/download/pc-dedicated-server/terraria-server-1461.zip), seguindo as instruções da [página oficial de servidores da Terraria Wiki](https://terraria.wiki.gg/wiki/Server). O modo com mods usa o [repositório oficial do tModLoader](https://github.com/tModLoader/tModLoader/releases) e o asset `tModLoader.zip` do release mais recente. No Linux e no Windows vanilla, o painel administra o launcher pelo console interno; o BAT externo fica reservado para diagnóstico/manual. Não é necessário instalar Java para Terraria.
 
-No Windows, o pacote inclui o Microsoft XNA Framework 4.0. Antes de iniciar o Terraria vanilla, o ShadowPainel verifica esse requisito e executa automaticamente o `xnafx40_redist.msi` incluído quando necessário. O vanilla Windows é aberto pelo `start-server.bat` em uma janela cmd real; o painel monitora processo, CPU, RAM, jogadores e `server.log`, mas os comandos interativos devem ser digitados nessa janela real.
+No Windows, o pacote inclui o Microsoft XNA Framework 4.0. Antes de iniciar o Terraria vanilla, o ShadowPainel verifica esse requisito e executa automaticamente o `xnafx40_redist.msi` incluído quando necessário. O vanilla Windows é iniciado diretamente pelo Rust, sem janela CMD externa; o painel captura stdout, stderr e stdin, além de monitorar processo, CPU, RAM e jogadores. O `start-server.bat` continua disponível para diagnóstico/manual.
 
 No tModLoader, coloque os arquivos `.tmod` na pasta `Mods` do servidor e configure `Mods/enabled.json` conforme a documentação do projeto. A arquitetura ARM não é suportada pelo servidor dedicado tModLoader oficial no momento.

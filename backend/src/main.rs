@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.5";
+const APP_VERSION: &str = "0.11.6";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 500;
@@ -2633,8 +2633,9 @@ fn view(i: &mut Inner) -> View {
         .unwrap_or(0);
     let address = format!("localhost:{}", server_port(&dir));
     let required_java_major = java_major_for_version(&i.cfg.version);
-    let external_console =
-        cfg!(windows) && i.cfg.kind == "terraria" && i.cfg.loader == "terraria-vanilla";
+    // O Terraria vanilla Windows agora é iniciado pelo processo integrado Rust.
+    // O BAT continua disponível somente pela ação manual `/server/open-bat`.
+    let external_console = false;
 
     let mut items = Vec::new();
     let mut advice = Vec::new();
