@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterUpdate, onMount } from 'svelte';
 
-  const APP_VERSION = '0.11.8';
+  const APP_VERSION = '0.11.9';
 
   // ── Tipos ──
   type Log = { time:string; text:string; kind:string };
@@ -101,6 +101,12 @@
     workshop_url:string;
   };
   type TerrariaWorkshopItem = { id:string; title:string; description:string; preview_url?:string; url:string };
+  type TerrariaWorldConfig = {
+    name:string; size:'small'|'medium'|'large'; difficulty:'classic'|'expert'|'master'|'journey';
+    seed:string; world_path:string; max_players:number; port:number; password:string; motd:string;
+    upnp:boolean; secure:boolean;
+  };
+  type TerrariaWorld = { name:string; path:string; filename?:string; size_bytes?:number; active?:boolean; status?:string };
 
   type MetricPoint = { time:string; cpu:number; memory:number; players:number };
 
@@ -187,7 +193,16 @@
   let useSteamTerraria = false;
   let contentUploadInput:HTMLInputElement | undefined;
   let contentUploading = false;
-  let configSection:'server'|'properties'|'files'|'e4all'|'integrations'|'backups'|'transfer'|'monitoring'|'updates' = 'server';
+  let configSection:'server'|'properties'|'terraria'|'files'|'e4all'|'integrations'|'backups'|'transfer'|'monitoring'|'updates' = 'server';
+  let terrariaWorldConfig:TerrariaWorldConfig = {
+    name:'Meu mundo Terraria', size:'medium', difficulty:'classic', seed:'', world_path:'Worlds/ShadowPainel.wld',
+    max_players:8, port:7777, password:'', motd:'Servidor ShadowPainel', upnp:false, secure:true,
+  };
+  let terrariaWorlds:TerrariaWorld[] = [];
+  let terrariaConfigLoading = false;
+  let terrariaWorldsLoading = false;
+  let terrariaConfigSaving = false;
+  let terrariaConfigLoaded = false;
 
   let loading = false;
   let notice = '';
@@ -1406,6 +1421,52 @@
     }
   }
 
+  function normalizeTerrariaConfig(value:Partial<TerrariaWorldConfig>):TerrariaWorldConfig {
+    return { ...terrariaWorldConfig, ...value,
+      name: String(value.name ?? terrariaWorldConfig.name),
+      size: (['small','medium','large'].includes(String(value.size)) ? value.size : terrariaWorldConfig.size) as TerrariaWorldConfig['size'],
+      difficulty: (['classic','expert','master','journey'].includes(String(value.difficulty)) ? value.difficulty : terrariaWorldConfig.difficulty) as TerrariaWorldConfig['difficulty'],
+      max_players: Number(value.max_players ?? terrariaWorldConfig.max_players), port: Number(value.port ?? terrariaWorldConfig.port),
+      upnp: Boolean(value.upnp ?? terrariaWorldConfig.upnp), secure: Boolean(value.secure ?? terrariaWorldConfig.secure),
+    };
+  }
+
+  async function loadTerrariaWorldConfig(force = false) {
+    if (server.kind !== 'terraria' || terrariaConfigLoading || (terrariaConfigLoaded && !force)) return;
+    terrariaConfigLoading = true;
+    try {
+      const data = await api<TerrariaWorldConfig | {config?:Partial<TerrariaWorldConfig>}>('/terraria/world-config');
+      const payload = ('config' in data ? (data.config || {}) : data) as Partial<TerrariaWorldConfig>;
+      terrariaWorldConfig = normalizeTerrariaConfig(payload);
+      terrariaConfigLoaded = true;
+    } catch(e) { fail(e, 'Não foi possível carregar a configuração do mundo Terraria.'); }
+    finally { terrariaConfigLoading = false; }
+  }
+
+  async function loadTerrariaWorlds() {
+    if (server.kind !== 'terraria' || terrariaWorldsLoading) return;
+    terrariaWorldsLoading = true;
+    try {
+      const data = await api<TerrariaWorld[] | {worlds?:TerrariaWorld[]}>('/terraria/worlds');
+      terrariaWorlds = Array.isArray(data) ? data : (data.worlds || []);
+    } catch(e) { fail(e, 'Não foi possível listar os mundos Terraria.'); }
+    finally { terrariaWorldsLoading = false; }
+  }
+
+  async function saveTerrariaWorldConfig() {
+    if (terrariaConfigSaving) return;
+    terrariaConfigSaving = true;
+    try {
+      const data = await api<TerrariaWorldConfig | {config?:Partial<TerrariaWorldConfig>}>('/terraria/world-config', json(terrariaWorldConfig));
+      const payload = ('config' in data ? (data.config || {}) : data) as Partial<TerrariaWorldConfig>;
+      terrariaWorldConfig = normalizeTerrariaConfig(payload);
+      terrariaConfigLoaded = true;
+      setNotice('Configuração Terraria salva. Pare e inicie o servidor para aplicar as alterações.');
+      await loadTerrariaWorlds();
+    } catch(e) { fail(e, 'Não foi possível salvar a configuração do mundo Terraria.'); }
+    finally { terrariaConfigSaving = false; }
+  }
+
   async function toggleServer() {
     if (loading || server.installing || server.status === 'stopping') return;
     if (server.external_console) {
@@ -2123,6 +2184,8 @@
   $: if (activeTab === 'config' && configSection === 'integrations' && !playit.message && !playitLoading) loadPlayit();
   $: if (activeTab === 'config' && configSection === 'backups' && !backupsLoaded && !backupsLoading) loadBackups();
   $: if (activeTab === 'config' && configSection === 'properties') loadWhitelist();
+  $: if (server.kind !== 'terraria' && configSection === 'terraria') configSection = 'server';
+  $: if (activeTab === 'config' && configSection === 'terraria' && server.kind === 'terraria') { loadTerrariaWorldConfig(); loadTerrariaWorlds(); }
   $: if (activeTab === 'config' && configSection === 'updates' && !updateInfo && !updateChecking) checkUpdates();
   $: if (activeTab === 'overview' && booted && server.e4all.use_e4all) loadE4allLink();
   $: if (activeTab === 'config' && configSection === 'e4all' && server.e4all.use_e4all) loadE4allLink();
@@ -2923,6 +2986,9 @@
         {#if server.kind !== 'terraria'}<button class:active={configSection==='properties'} on:click={()=>configSection='properties'}>
           <b>Mundo e rede</b><small>server.properties</small>
         </button>{/if}
+        {#if server.kind === 'terraria'}<button class:active={configSection==='terraria'} on:click={()=>{configSection='terraria';loadTerrariaWorldConfig();loadTerrariaWorlds();}}>
+          <b>Mundo Terraria</b><small>Configuração e arquivos .wld</small>
+        </button>{/if}
         <button class:active={configSection==='e4all'} on:click={()=>configSection='e4all'}>
           <b>e4all</b><small>Link e compartilhamento</small>
         </button>
@@ -2981,6 +3047,37 @@
           <button class="primary" on:click={saveConfig}>SALVAR CONFIGURAÇÃO <span>→</span></button>
           <button class="secondary" on:click={openServerFolder}>ABRIR PASTA DO SERVIDOR</button>
         </div>
+      </section>
+      {/if}
+
+      {#if configSection==='terraria' && server.kind === 'terraria'}
+      <section class="settings-card terraria-world-settings">
+        <div class="card-head">
+          <div><h3>Mundo Terraria</h3><p>Defina o mundo, as regras de entrada e a rede do servidor dedicado.</p></div>
+          <button class="secondary" on:click={()=>{loadTerrariaWorldConfig(true);loadTerrariaWorlds();}} disabled={terrariaConfigLoading || terrariaWorldsLoading}>ATUALIZAR</button>
+        </div>
+        {#if terrariaConfigLoading}<div class="catalog-loading"><div class="spinner"></div> Carregando configuração…</div>{/if}
+        <div class="props-grid">
+          <div class="prop-group"><span class="prop-label">Nome do mundo</span><div class="prop-control"><input bind:value={terrariaWorldConfig.name} placeholder="Meu mundo Terraria" /></div></div>
+          <div class="prop-group"><span class="prop-label">Tamanho</span><div class="prop-control"><select bind:value={terrariaWorldConfig.size}><option value="small">Pequeno</option><option value="medium">Médio</option><option value="large">Grande</option></select></div></div>
+          <div class="prop-group"><span class="prop-label">Dificuldade</span><div class="prop-control"><select bind:value={terrariaWorldConfig.difficulty}><option value="classic">Classic</option><option value="expert">Expert</option><option value="master">Master</option><option value="journey">Journey</option></select></div></div>
+          <div class="prop-group"><span class="prop-label">Seed</span><div class="prop-control"><input bind:value={terrariaWorldConfig.seed} placeholder="Deixe vazio para gerar" /></div></div>
+          <div class="prop-group" style="grid-column:1 / -1"><span class="prop-label">Caminho do arquivo .wld</span><div class="prop-control"><input bind:value={terrariaWorldConfig.world_path} placeholder="Caminho opcional para o mundo .wld" /></div></div>
+          <div class="prop-group"><span class="prop-label">Máximo de jogadores</span><div class="prop-control"><input type="number" min="1" max="255" bind:value={terrariaWorldConfig.max_players} /></div></div>
+          <div class="prop-group"><span class="prop-label">Porta</span><div class="prop-control"><input type="number" min="1" max="65535" bind:value={terrariaWorldConfig.port} /></div></div>
+          <div class="prop-group"><span class="prop-label">Senha</span><div class="prop-control"><input type="password" bind:value={terrariaWorldConfig.password} placeholder="Opcional" /></div></div>
+          <div class="prop-group"><span class="prop-label">MOTD</span><div class="prop-control"><input bind:value={terrariaWorldConfig.motd} placeholder="Mensagem do servidor" /></div></div>
+          <div class="prop-group"><span class="prop-label">UPnP</span><div class="prop-control toggle-control"><button class="toggle-btn" class:active={terrariaWorldConfig.upnp} on:click={()=>terrariaWorldConfig.upnp=!terrariaWorldConfig.upnp}>{terrariaWorldConfig.upnp ? '✓ Ativado' : '✕ Desativado'}</button></div></div>
+          <div class="prop-group"><span class="prop-label">Secure</span><div class="prop-control toggle-control"><button class="toggle-btn" class:active={terrariaWorldConfig.secure} on:click={()=>terrariaWorldConfig.secure=!terrariaWorldConfig.secure}>{terrariaWorldConfig.secure ? '✓ Ativado' : '✕ Desativado'}</button></div></div>
+        </div>
+        <div class="button-row"><button class="primary" on:click={saveTerrariaWorldConfig} disabled={terrariaConfigSaving || terrariaConfigLoading}>{terrariaConfigSaving ? 'SALVANDO...' : 'SALVAR CONFIGURAÇÃO'}</button></div>
+      </section>
+
+      <section class="settings-card terraria-world-settings">
+        <div class="card-head"><div><h3>Mundos disponíveis</h3><p>Arquivos .wld encontrados na pasta do servidor.</p></div><span class="mod-badge">{terrariaWorlds.length} ARQUIVO(S)</span></div>
+        {#if terrariaWorldsLoading}<div class="catalog-loading"><div class="spinner"></div> Listando mundos…</div>
+        {:else if terrariaWorlds.length === 0}<div class="empty">Nenhum arquivo .wld encontrado.</div>
+        {:else}<div class="installed-grid">{#each terrariaWorlds as world (world.path || world.name)}<div class="installed-card" class:selected={world.active}><div class="catalog-icon world-icon" aria-hidden="true">◈</div><div class="installed-meta"><b>{world.filename || world.name}{#if world.active}<span class="source-badge">ATIVO</span>{/if}</b><small>{world.path || 'Caminho não informado'}{world.size_bytes ? ` · ${formatBytes(world.size_bytes)}` : ''}{world.status ? ` · ${world.status}` : ''}</small></div></div>{/each}</div>{/if}
       </section>
       {/if}
 

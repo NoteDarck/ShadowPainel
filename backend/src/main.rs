@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.8";
+const APP_VERSION: &str = "0.11.9";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 5_000;
@@ -145,6 +145,40 @@ impl Default for E4allConfig {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+struct TerrariaWorldConfig {
+    name: String,
+    size: String,
+    difficulty: String,
+    seed: String,
+    world_path: String,
+    max_players: u16,
+    port: u16,
+    password: String,
+    motd: String,
+    upnp: bool,
+    secure: bool,
+}
+
+impl Default for TerrariaWorldConfig {
+    fn default() -> Self {
+        Self {
+            name: "ShadowPainel".into(),
+            size: "small".into(),
+            difficulty: "classic".into(),
+            seed: String::new(),
+            world_path: "Worlds/ShadowPainel.wld".into(),
+            max_players: 8,
+            port: 7777,
+            password: String::new(),
+            motd: String::new(),
+            upnp: false,
+            secure: true,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 struct Config {
@@ -162,6 +196,7 @@ struct Config {
     auto_backup: bool,
     curseforge_api_key: String,
     e4all: E4allConfig,
+    terraria_world: TerrariaWorldConfig,
 }
 
 fn default_true() -> bool {
@@ -189,6 +224,7 @@ impl Default for Config {
             auto_backup: true,
             curseforge_api_key: String::new(),
             e4all: E4allConfig::default(),
+            terraria_world: TerrariaWorldConfig::default(),
         }
     }
 }
@@ -730,6 +766,34 @@ fn scan_terraria_launchers() -> Vec<LauncherCandidate> {
     out
 }
 
+async fn get_terraria_world_config(
+    State(app): State<AppState>,
+) -> Result<Json<TerrariaWorldConfig>, ApiErr> {
+    Ok(Json(app.0.lock().await.cfg.terraria_world.clone()))
+}
+
+async fn save_terraria_world_config(
+    State(app): State<AppState>,
+    Json(config): Json<TerrariaWorldConfig>,
+) -> Result<Json<TerrariaWorldConfig>, ApiErr> {
+    validate_terraria_world_config(&config)
+        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    let mut i = app.0.lock().await;
+    i.cfg.terraria_world = config.clone();
+    i.persist().await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Falha ao salvar configuração Terraria: {e}"),
+        )
+    })?;
+    Ok(Json(config))
+}
+
+async fn terraria_worlds(State(app): State<AppState>) -> Json<Vec<Value>> {
+    let dir = expand(&app.0.lock().await.cfg.server_dir);
+    Json(list_terraria_worlds(&dir))
+}
+
 async fn terraria_scan() -> Json<Vec<LauncherCandidate>> {
     Json(scan_terraria_launchers())
 }
@@ -1139,40 +1203,117 @@ fn terraria_native_candidates() -> &'static [&'static str] {
     }
 }
 
-fn prepare_terraria_server_config(dir: &Path) -> Result<PathBuf, String> {
+fn validate_terraria_world_config(config: &TerrariaWorldConfig) -> Result<(), String> {
+    if config.name.trim().is_empty()
+        || config.name.len() > 128
+        || config.name.contains(['\n', '\r'])
+    {
+        return Err("O nome do mundo deve ter entre 1 e 128 caracteres.".into());
+    }
+    if !matches!(config.size.as_str(), "small" | "medium" | "large") {
+        return Err("Tamanho inválido: use small, medium ou large.".into());
+    }
+    if !matches!(
+        config.difficulty.as_str(),
+        "classic" | "expert" | "master" | "journey"
+    ) {
+        return Err("Dificuldade inválida: use classic, expert, master ou journey.".into());
+    }
+    if config.world_path.trim().is_empty() || config.world_path.contains(['\n', '\r']) {
+        return Err("Informe o caminho do arquivo .wld.".into());
+    }
+    if !config.world_path.to_ascii_lowercase().ends_with(".wld") {
+        return Err("O caminho do mundo deve terminar em .wld.".into());
+    }
+    if config.world_path.contains("..") {
+        return Err("O caminho do mundo não pode conter ..".into());
+    }
+    in_range("Jogadores", config.max_players as u32, 1, 255)?;
+    in_range("Porta", config.port as u32, 1, 65535)?;
+    if config.seed.len() > 128
+        || config.seed.contains(['\n', '\r'])
+        || config.password.contains(['\n', '\r'])
+        || config.motd.contains(['\n', '\r'])
+    {
+        return Err(
+            "Seed, senha e MOTD não podem conter quebras de linha e têm tamanho limitado.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn terraria_difficulty_number(value: &str) -> &'static str {
+    match value {
+        "classic" => "0",
+        "expert" => "1",
+        "master" => "2",
+        "journey" => "3",
+        _ => "0",
+    }
+}
+
+fn terraria_size_number(value: &str) -> &'static str {
+    match value {
+        "small" => "1",
+        "medium" => "2",
+        "large" => "3",
+        _ => "1",
+    }
+}
+
+fn prepare_terraria_server_config(
+    dir: &Path,
+    world: &TerrariaWorldConfig,
+) -> Result<PathBuf, String> {
+    validate_terraria_world_config(world)?;
     let worlds_dir = dir.join("Worlds");
     fs::create_dir_all(&worlds_dir)
         .map_err(|error| format!("não foi possível criar a pasta de mundos: {error}"))?;
-    let world = fs::read_dir(&worlds_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| path.extension().is_some_and(|extension| extension == "wld"));
-    let world_path = world.unwrap_or_else(|| worlds_dir.join("ShadowPainel.wld"));
-    let world_name = world_path
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or("ShadowPainel");
+    let world_path = dir.join(&world.world_path);
+    if let Some(parent) = world_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("não foi possível criar a pasta do mundo: {e}"))?;
+    }
     let mut config = format!(
-        "worldpath={}\nmaxplayers=8\nport=7777\nupnp=0\nlanguage=pt-BR\n",
-        worlds_dir.display()
+        "worldpath={}\nworldname={}\nmaxplayers={}\nport={}\nupnp={}\nsecure={}\n",
+        worlds_dir.display(),
+        world.name.trim(),
+        world.max_players,
+        world.port,
+        if world.upnp { 1 } else { 0 },
+        if world.secure { 1 } else { 0 }
     );
+    if !world.password.is_empty() {
+        config.push_str(&format!("password={}\n", world.password));
+    }
+    if !world.motd.is_empty() {
+        config.push_str(&format!("motd={}\n", world.motd));
+    }
     if world_path.is_file() {
-        config = format!(
-            "world={}\nworldpath={}\nworldname={}\n{}",
-            world_path.display(),
-            worlds_dir.display(),
-            world_name,
-            config
-        );
+        config = format!("world={}\n{config}", world_path.display());
+    } else {
+        config.push_str(&format!(
+            "autocreate={}\nworldname={}\nseed={}\ndifficulty={}\n",
+            terraria_size_number(&world.size),
+            world.name.trim(),
+            world.seed.trim(),
+            terraria_difficulty_number(&world.difficulty)
+        ));
     }
     let config_path = dir.join("serverconfig.txt");
     fs::write(&config_path, config)
         .map_err(|error| format!("não foi possível gravar a configuração do Terraria: {error}"))?;
     Ok(config_path)
+}
+
+fn list_terraria_worlds(dir: &Path) -> Vec<Value> {
+    let root = dir.join("Worlds");
+    let mut worlds = fs::read_dir(root).ok().into_iter().flatten().flatten().filter_map(|entry| {
+        let path = entry.path();
+        (path.extension().and_then(|v| v.to_str()).is_some_and(|v| v.eq_ignore_ascii_case("wld")) && path.is_file()).then(|| json!({"name": path.file_stem().and_then(|v| v.to_str()).unwrap_or_default(), "path": path.display().to_string()}))
+    }).collect::<Vec<_>>();
+    worlds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    worlds
 }
 
 fn terraria_launcher_error(loader: &str) -> String {
@@ -3235,9 +3376,6 @@ async fn send_stdin(stdin: &mut ProcessInput, line: &str) -> Result<(), String> 
 async fn send_line(i: &mut Inner, line: &str) -> Result<(), String> {
     match i.stdin.as_mut() {
         Some(stdin) => send_stdin(stdin, line).await,
-        None if cfg!(windows) && i.cfg.kind == "terraria" && i.cfg.loader == "terraria-vanilla" => {
-            Err("o Terraria está usando o console real do Windows; digite este comando na janela cmd aberta pelo servidor".into())
-        }
         None => Err("stdin do processo não está disponível".into()),
     }
 }
@@ -4254,7 +4392,7 @@ fn show_console_window(command: &mut Command) {
 
 #[cfg(windows)]
 fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
-    prepare_terraria_server_config(dir)?;
+    prepare_terraria_server_config(dir, &TerrariaWorldConfig::default())?;
     let batch = dir.join("start-server.bat");
     let panel_batch = dir.join("ShadowPainel-Terraria.bat");
     // O BAT usa a janela real do Windows. Não limpe a tela nem reinicie em
@@ -4621,7 +4759,11 @@ struct TerrariaPtyProcess {
 }
 
 #[cfg(windows)]
-fn spawn_terraria_pty(dir: &Path, launch: &Launch) -> Result<TerrariaPtyProcess, String> {
+fn spawn_terraria_pty(
+    dir: &Path,
+    launch: &Launch,
+    config_path: &Path,
+) -> Result<TerrariaPtyProcess, String> {
     let Launch::Native(native) = launch else {
         return Err("Launcher Terraria inválido para ConPTY.".into());
     };
@@ -4630,7 +4772,9 @@ fn spawn_terraria_pty(dir: &Path, launch: &Launch) -> Result<TerrariaPtyProcess,
         command.args(["/D", "/S", "/C", native]);
         command
     } else {
-        CommandBuilder::new(dir.join(native))
+        let mut command = CommandBuilder::new(dir.join(native));
+        command.arg("-config").arg(config_path);
+        command
     };
     command.cwd(dir);
     let pty = native_pty_system();
@@ -4850,17 +4994,23 @@ async fn start_parallel(
     }
     let is_terraria = profile.kind == "terraria";
     #[cfg(windows)]
-    if is_terraria && profile.loader == "terraria-vanilla" {
-        ensure_terraria_xna(&dir).await.map_err(|error| {
+    if is_terraria {
+        if profile.loader == "terraria-vanilla" {
+            ensure_terraria_xna(&dir).await.map_err(|error| {
+                err(
+                    StatusCode::PRECONDITION_FAILED,
+                    format!("Não foi possível preparar o Terraria: {error}"),
+                )
+            })?;
+        }
+        prepare_terraria_server_config(&dir, &profile.terraria_world).map_err(|error| {
             err(
-                StatusCode::PRECONDITION_FAILED,
-                format!("Não foi possível preparar o Terraria: {error}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Falha ao preparar a configuração automática do Terraria: {error}"),
             )
         })?;
-    }
-    #[cfg(windows)]
-    if is_terraria && profile.loader == "terraria-tmodloader" {
-        let pty = spawn_terraria_pty(&dir, &launch).map_err(|error| {
+        let config_path = dir.join("serverconfig.txt");
+        let pty = spawn_terraria_pty(&dir, &launch, &config_path).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Falha ao iniciar Terraria com ConPTY: {error}"),
@@ -4933,13 +5083,14 @@ async fn start_parallel(
         command
     };
     cmd.current_dir(&dir);
-    if is_terraria && profile.loader == "terraria-vanilla" {
-        let config = prepare_terraria_server_config(&dir).map_err(|error| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Falha ao preparar a configuração automática do Terraria: {error}"),
-            )
-        })?;
+    if is_terraria {
+        let config =
+            prepare_terraria_server_config(&dir, &profile.terraria_world).map_err(|error| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Falha ao preparar a configuração automática do Terraria: {error}"),
+                )
+            })?;
         cmd.arg("-config").arg(config);
     }
     let launch_name = match launch {
@@ -5134,8 +5285,23 @@ async fn start(State(app): State<AppState>) -> ApiResult {
     let mut cmd;
     let is_terraria = i.cfg.kind == "terraria";
     #[cfg(windows)]
-    if is_terraria && i.cfg.loader == "terraria-tmodloader" {
-        let pty = spawn_terraria_pty(&dir, &launch).map_err(|error| {
+    if is_terraria {
+        if i.cfg.loader == "terraria-vanilla" {
+            ensure_terraria_xna(&dir).await.map_err(|error| {
+                err(
+                    StatusCode::PRECONDITION_FAILED,
+                    format!("Não foi possível preparar o Terraria: {error}"),
+                )
+            })?;
+        }
+        prepare_terraria_server_config(&dir, &i.cfg.terraria_world).map_err(|error| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Falha ao preparar a configuração automática do Terraria: {error}"),
+            )
+        })?;
+        let config_path = dir.join("serverconfig.txt");
+        let pty = spawn_terraria_pty(&dir, &launch, &config_path).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Falha ao iniciar Terraria com ConPTY: {error}"),
@@ -5184,13 +5350,14 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             .arg(format!("-Xmx{}G", i.cfg.memory_limit_gb))
             .arg("-Dfile.encoding=UTF-8");
     }
-    if is_terraria && i.cfg.loader == "terraria-vanilla" {
-        let config = prepare_terraria_server_config(&dir).map_err(|error| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Falha ao preparar a configuração automática do Terraria: {error}"),
-            )
-        })?;
+    if is_terraria {
+        let config =
+            prepare_terraria_server_config(&dir, &i.cfg.terraria_world).map_err(|error| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Falha ao preparar a configuração automática do Terraria: {error}"),
+                )
+            })?;
         cmd.arg("-config").arg(config);
     }
     let launch_name = match launch {
@@ -12521,6 +12688,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/server/types", get(server_types))
         .route("/api/terraria/scan", get(terraria_scan))
+        .route(
+            "/api/terraria/world-config",
+            get(get_terraria_world_config).post(save_terraria_world_config),
+        )
+        .route("/api/terraria/worlds", get(terraria_worlds))
         .route("/api/server/create", post(create_server))
         .route(
             "/api/server/import-jar",
@@ -12606,7 +12778,8 @@ mod tests {
         new_trash_token, offline_uuid, parse_java_major, player_event,
         prepare_terraria_server_config, qr_svg, read_server_export_manifest_blocking,
         terraria_download_url, terraria_prefix, terraria_version_code, update_checksum_from_sums,
-        validate_server_dir_value, version_parts, ServerExportManifest,
+        validate_server_dir_value, validate_terraria_world_config, version_parts,
+        ServerExportManifest, TerrariaWorldConfig,
     };
 
     #[test]
@@ -12655,24 +12828,40 @@ mod tests {
     }
 
     #[test]
-    fn first_terraria_config_keeps_world_creation_menu() {
+    fn terraria_config_renders_creation_and_existing_world_modes() {
         let root = std::env::temp_dir().join(format!(
             "shadowpainel-terraria-config-{}",
             new_trash_token()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let config_path = prepare_terraria_server_config(&root).unwrap();
+        let mut world = TerrariaWorldConfig::default();
+        world.name = "Novo mundo".into();
+        world.size = "large".into();
+        world.difficulty = "expert".into();
+        world.seed = "12345".into();
+        let config_path = prepare_terraria_server_config(&root, &world).unwrap();
         let config = std::fs::read_to_string(config_path).unwrap();
-        assert!(!config.contains("autocreate="));
-        assert!(!config.contains("world="));
+        assert!(config.contains("autocreate=3"));
+        assert!(config.contains("worldname=Novo mundo"));
+        assert!(config.contains("difficulty=1"));
 
         let worlds = root.join("Worlds");
-        std::fs::write(worlds.join("survival.wld"), b"world").unwrap();
-        let config_path = prepare_terraria_server_config(&root).unwrap();
+        std::fs::write(worlds.join("ShadowPainel.wld"), b"world").unwrap();
+        let config_path = prepare_terraria_server_config(&root, &world).unwrap();
         let config = std::fs::read_to_string(config_path).unwrap();
         assert!(config.contains("world="));
         assert!(!config.contains("autocreate="));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn terraria_defaults_and_validation_are_stable() {
+        let defaults = TerrariaWorldConfig::default();
+        assert_eq!(defaults.size, "small");
+        assert_eq!(defaults.difficulty, "classic");
+        let mut invalid = defaults;
+        invalid.size = "gigantic".into();
+        assert!(validate_terraria_world_config(&invalid).is_err());
     }
 
     #[test]
