@@ -159,6 +159,8 @@
   let worldName = '';
   let worldSeed = '';
   let worldType = 'minecraft:normal';
+  let terrariaWorldSize = 2;
+  let terrariaWorldDifficulty = 0;
   let worldTarget = '';
   let selectedWorld = '';
   let worldSearch = '';
@@ -1276,7 +1278,31 @@
     const target = worldTarget.trim();
     if (!name || (worldAction !== 'create' && !target)) return;
     if (worldAction === 'create') {
-      await worldRequest('/worlds/create', { name, seed:worldSeed, level_type:worldType }, `Mundo "${name}" criado e selecionado.`);
+      if (server.kind === 'terraria') {
+        const sizes = ['small', 'medium', 'large'] as const;
+        const difficulties = ['classic', 'expert', 'master', 'journey'] as const;
+        terrariaWorldConfig = {
+          ...terrariaWorldConfig,
+          name,
+          seed:worldSeed,
+          size:sizes[terrariaWorldSize - 1] || 'medium',
+          difficulty:difficulties[terrariaWorldDifficulty] || 'classic',
+          world_path:`Worlds/${name}.wld`,
+        };
+        try {
+          await api('/terraria/world-config', json(terrariaWorldConfig));
+          worldAction = '';
+          worldName = '';
+          worldSeed = '';
+          setNotice(`Configuração do mundo Terraria "${name}" salva. Inicie o servidor para gerar o mundo.`);
+          await loadTerrariaWorlds();
+          await refresh();
+        } catch(e) {
+          fail(e, 'Não foi possível salvar a configuração do mundo Terraria.');
+        }
+      } else {
+        await worldRequest('/worlds/create', { name, seed:worldSeed, level_type:worldType }, `Mundo "${name}" criado e selecionado.`);
+      }
     } else if (worldAction === 'duplicate') {
       await worldRequest('/worlds/duplicate', { source:selectedWorld, target }, `Mundo duplicado para "${target}".`);
     } else if (worldAction === 'rename') {
@@ -2255,9 +2281,9 @@
       <button class:active={activeTab==='manage'} on:click={()=>{activeTab='manage';loadServerFiles();}}>
         <span class="nav-icon">▤</span>Gerenciar
       </button>
-      {#if server.kind !== 'terraria'}<button class:active={activeTab==='worlds'} on:click={()=>{activeTab='worlds';loadWorlds();}}>
+      <button class:active={activeTab==='worlds'} on:click={()=>{activeTab='worlds';loadWorlds();}}>
         <span class="nav-icon icon-world"></span>Mundos
-      </button>{/if}
+      </button>
       <button class:active={activeTab==='setup'} on:click={()=>openSetup(true)}>
         <span class="nav-icon">＋</span>Criar servidor
       </button>
@@ -2903,7 +2929,14 @@
       <section class="settings-card">
         <div class="card-head">
           <div><h3>Mundos do servidor</h3><p>Troque, crie e organize mundos com segurança. O servidor precisa estar desligado para alterar arquivos.</p></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;"><button class="secondary" on:click={cleanWorldTrash} disabled={worldBusy || server.status !== 'offline'}>ESVAZIAR LIXEIRA</button><button class="secondary" on:click={()=>worldImportInput?.click()} disabled={worldBusy || worldImporting || server.status !== 'offline'}>{worldImporting ? 'IMPORTANDO…' : 'IMPORTAR ZIP'}</button><input bind:this={worldImportInput} type="file" accept=".zip,application/zip" hidden on:change={importWorld}/><button class="primary" on:click={()=>{worldAction='create';worldName='';}} disabled={worldBusy}>＋ Criar mundo</button></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+            {#if server.kind !== 'terraria'}
+              <button class="secondary" on:click={cleanWorldTrash} disabled={worldBusy || server.status !== 'offline'}>ESVAZIAR LIXEIRA</button>
+              <button class="secondary" on:click={()=>worldImportInput?.click()} disabled={worldBusy || worldImporting || server.status !== 'offline'}>{worldImporting ? 'IMPORTANDO…' : 'IMPORTAR ZIP'}</button>
+              <input bind:this={worldImportInput} type="file" accept=".zip,application/zip" hidden on:change={importWorld}/>
+            {/if}
+            <button class="primary" on:click={()=>{worldAction='create';worldName='';}} disabled={worldBusy}>＋ Criar mundo</button>
+          </div>
         </div>
         {#if worlds.some(world => world.universe_configured)}
           <div class="inline-warning">Universe detectado. Para trocar, renomear ou excluir mundos, confira antes os nomes configurados no plugin.</div>
@@ -2919,7 +2952,13 @@
               <label>{worldAction==='create'?'Nome do mundo':'Novo nome'}{#if worldAction==='create'}<input bind:value={worldName} placeholder="survival-2"/>{:else}<input bind:value={worldTarget} placeholder="survival-2"/>{/if}</label>
               {#if worldAction==='create'}
                 <label>Seed<input bind:value={worldSeed} placeholder="vazio = aleatória"/></label>
-                <label>Tipo<select bind:value={worldType}><option value="minecraft:normal">Normal</option><option value="minecraft:flat">Plano</option><option value="minecraft:amplified">Amplificado</option><option value="minecraft:large_biomes">Biomas grandes</option></select></label>
+                {#if server.kind === 'terraria'}
+                  <label>Tamanho<select bind:value={terrariaWorldSize}><option value={1}>Pequeno</option><option value={2}>Médio</option><option value={3}>Grande</option></select></label>
+                  <label>Dificuldade<select bind:value={terrariaWorldDifficulty}><option value={0}>Clássico</option><option value={1}>Expert</option><option value={2}>Master</option><option value={3}>Journey</option></select></label>
+                  <small class="field-hint">Usa os parâmetros oficiais do Terraria. Mundos .wld existentes não serão sobrescritos.</small>
+                {:else}
+                  <label>Tipo<select bind:value={worldType}><option value="minecraft:normal">Normal</option><option value="minecraft:flat">Plano</option><option value="minecraft:amplified">Amplificado</option><option value="minecraft:large_biomes">Biomas grandes</option></select></label>
+                {/if}
               {/if}
             </div>
             <div style="display:flex;gap:10px;margin-top:14px;"><button class="primary" on:click={submitWorldAction} disabled={worldBusy}>CONFIRMAR</button><button class="secondary" on:click={()=>worldAction=''}>CANCELAR</button></div>
@@ -2937,11 +2976,13 @@
                 <div class="installed-meta"><b>{world.name}{#if world.active}<span class="source-badge">ATIVO</span>{/if}</b><small>{formatBytes(world.size_bytes)} · {world.has_level_dat ? 'level.dat encontrado' : 'pasta encontrada'} · Dimensões: {world.dimensions?.length ? world.dimensions.join(', ') : 'nenhuma detectada'}</small></div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
                   {#if !world.active}<button class="secondary" on:click={()=>activateWorld(world.name)} disabled={worldBusy}>ATIVAR</button>{/if}
-                  <button class="secondary" on:click={()=>{selectedWorld=world.name;worldTarget='';worldAction='duplicate';}} disabled={worldBusy}>DUPLICAR</button>
-                  <button class="secondary" on:click={()=>{selectedWorld=world.name;worldTarget='';worldAction='rename';}} disabled={worldBusy}>RENOMEAR</button>
-                  <button class="secondary" on:click={()=>backupWorld(world.name)} disabled={worldBusy}>BACKUP</button>
+                  {#if server.kind !== 'terraria'}
+                    <button class="secondary" on:click={()=>{selectedWorld=world.name;worldTarget='';worldAction='duplicate';}} disabled={worldBusy}>DUPLICAR</button>
+                    <button class="secondary" on:click={()=>{selectedWorld=world.name;worldTarget='';worldAction='rename';}} disabled={worldBusy}>RENOMEAR</button>
+                    <button class="secondary" on:click={()=>backupWorld(world.name)} disabled={worldBusy}>BACKUP</button>
+                  {/if}
                   <button class="secondary" on:click={()=>openWorldFolder(world.name)} disabled={worldBusy}>ABRIR PASTA</button>
-                  {#if !world.active}<button class="danger-outline" on:click={()=>deleteWorld(world.name)} disabled={worldBusy}>EXCLUIR</button>{/if}
+                  {#if server.kind !== 'terraria' && !world.active}<button class="danger-outline" on:click={()=>deleteWorld(world.name)} disabled={worldBusy}>EXCLUIR</button>{/if}
                 </div>
               </div>
             {/each}
