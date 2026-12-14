@@ -12834,11 +12834,13 @@ mod tests {
             new_trash_token()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let mut world = TerrariaWorldConfig::default();
-        world.name = "Novo mundo".into();
-        world.size = "large".into();
-        world.difficulty = "expert".into();
-        world.seed = "12345".into();
+        let world = TerrariaWorldConfig {
+            name: "Novo mundo".into(),
+            size: "large".into(),
+            difficulty: "expert".into(),
+            seed: "12345".into(),
+            ..Default::default()
+        };
         let config_path = prepare_terraria_server_config(&root, &world).unwrap();
         let config = std::fs::read_to_string(config_path).unwrap();
         assert!(config.contains("autocreate=3"));

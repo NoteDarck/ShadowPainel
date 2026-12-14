@@ -13,6 +13,9 @@
   <url type="bugtracker">https://github.com/NoteDarck/ShadowPainel/issues</url>
   <launchable type="desktop-id">io.github.notedarck.ShadowPainel.desktop</launchable>
   <releases>
+    <release version="0.11.10" date="2026-12-14">
+      <description>Integra a aba Mundos Terraria à configuração oficial de mundos, mantendo o console integrado.</description>
+    </release>
     <release version="0.11.9" date="2026-12-13" />
   </releases>
   <content_rating type="oars-1.1" />

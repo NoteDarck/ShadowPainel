@@ -1971,7 +1971,7 @@ dependencies = [
 
 [[package]]
 name = "shadowpainel-desktop"
-version = "0.11.9"
+version = "0.11.10"
 dependencies = [
  "gtk",
  "tao",
