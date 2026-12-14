@@ -4768,14 +4768,16 @@ fn spawn_terraria_pty(
         return Err("Launcher Terraria inválido para ConPTY.".into());
     };
     let mut command = if native.to_ascii_lowercase().ends_with(".bat") {
-        let mut command = CommandBuilder::new("cmd.exe");
-        command.args(["/D", "/S", "/C", native]);
-        command
+        CommandBuilder::new("cmd.exe")
     } else {
-        let mut command = CommandBuilder::new(dir.join(native));
-        command.arg("-config").arg(config_path);
-        command
+        CommandBuilder::new(dir.join(native))
     };
+    if native.to_ascii_lowercase().ends_with(".bat") {
+        command.args(["/D", "/S", "/C", native]);
+    } else {
+        command.arg("-config");
+        command.arg(config_path);
+    }
     command.cwd(dir);
     let pty = native_pty_system();
     let pair = pty

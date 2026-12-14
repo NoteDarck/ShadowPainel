@@ -13,6 +13,9 @@
   <url type="bugtracker">https://github.com/NoteDarck/ShadowPainel/issues</url>
   <launchable type="desktop-id">io.github.notedarck.ShadowPainel.desktop</launchable>
   <releases>
+    <release version="0.11.11" date="2026-12-14">
+      <description>Corrige a compilação Windows do terminal ConPTY do Terraria.</description>
+    </release>
     <release version="0.11.10" date="2026-12-14">
       <description>Integra a aba Mundos Terraria à configuração oficial de mundos, mantendo o console integrado.</description>
     </release>
