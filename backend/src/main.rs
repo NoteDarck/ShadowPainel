@@ -5033,7 +5033,7 @@ async fn start_parallel(
     }
     let is_terraria = profile.kind == "terraria";
     #[cfg(windows)]
-    if is_terraria {
+    if is_terraria && profile.loader != "terraria-vanilla" {
         if profile.loader == "terraria-vanilla" {
             ensure_terraria_xna(&dir).await.map_err(|error| {
                 err(
@@ -5275,7 +5275,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         i.cfg.kind == "terraria"
     };
     #[cfg(windows)]
-    if is_terraria {
+    if is_terraria && i.cfg.loader != "terraria-vanilla" {
         let (loader, dir) = {
             let i = app.0.lock().await;
             (i.cfg.loader.clone(), expand(&i.cfg.server_dir))

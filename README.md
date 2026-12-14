@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://img.shields.io/badge/version-0.11.12-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
+<img src="https://img.shields.io/badge/version-0.11.13-8d5dff?style=flat-square&labelColor=080a10" alt="versão"/>
 <img src="https://img.shields.io/badge/Rust-1.80+-dea584?style=flat-square&logo=rust&logoColor=080a10&labelColor=080a10" alt="Rust"/>
 <img src="https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=080a10&labelColor=080a10" alt="Svelte"/>
 <img src="https://img.shields.io/badge/Axum-0.8-8d5dff?style=flat-square&labelColor=080a10" alt="Axum"/>
@@ -124,7 +124,7 @@ A execução local de servidores Minecraft no Android, usando PRoot ou outro run
 
 As configurações são gravadas localmente em `~/.shadowpainel/config.json` por substituição atômica. Isso evita deixar um JSON parcialmente escrito após queda de energia ou encerramento inesperado.
 
-Na versão `0.11.12`, o Terraria vanilla e o tModLoader no Windows usam ConPTY e são iniciados diretamente pelo Rust, sem janela externa, com saída, erros e stdin no console integrado. A configuração própria permite escolher nome, tamanho pequeno/médio/grande, dificuldade Classic/Expert/Master/Journey, seed, caminho do `.wld`, jogadores, porta, senha, MOTD, UPnP e secure; o `serverconfig.txt` é gerado sem selecionar silenciosamente outro mundo. A contagem de jogadores reconhece os eventos dos logs em português e inglês. O `ShadowPainel-Terraria.bat` permanece disponível somente para diagnóstico/manual, enquanto Minecraft mantém o transporte por pipes e o fluxo de mundos existente.
+Na versão `0.11.13`, o Terraria vanilla e o tModLoader no Windows usam ConPTY e são iniciados diretamente pelo Rust, sem janela externa, com saída, erros e stdin no console integrado. A configuração própria permite escolher nome, tamanho pequeno/médio/grande, dificuldade Classic/Expert/Master/Journey, seed, caminho do `.wld`, jogadores, porta, senha, MOTD, UPnP e secure; o `serverconfig.txt` é gerado sem selecionar silenciosamente outro mundo. A contagem de jogadores reconhece os eventos dos logs em português e inglês. O `ShadowPainel-Terraria.bat` permanece disponível somente para diagnóstico/manual, enquanto Minecraft mantém o transporte por pipes e o fluxo de mundos existente.
 
 ## 🚀 Rodar para testar
 

@@ -13,6 +13,9 @@
   <url type="bugtracker">https://github.com/NoteDarck/ShadowPainel/issues</url>
   <launchable type="desktop-id">io.github.notedarck.ShadowPainel.desktop</launchable>
   <releases>
+    <release version="0.11.13" date="2026-12-14">
+      <description>Corrige o terminal do Terraria vanilla Windows usando pipes integrados em vez de ConPTY.</description>
+    </release>
     <release version="0.11.12" date="2026-12-14">
       <description>Estabiliza as DLLs nativas 32-bit do XNA no Terraria Windows e corrige o erro 0xc0000142.</description>
     </release>
