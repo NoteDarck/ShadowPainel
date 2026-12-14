@@ -4607,6 +4607,15 @@ const XNA_CORE_ASSEMBLIES: &[(&str, &str)] = &[
 ];
 
 #[cfg(windows)]
+const XNA_NATIVE_DLLS: &[&str] = &[
+    "xactengine3_7.dll",
+    "xactengine3_6.dll",
+    "xinput1_3.dll",
+    "d3dx9_43.dll",
+    "d3dcompiler_43.dll",
+];
+
+#[cfg(windows)]
 fn xna_gac_root() -> PathBuf {
     let windows = std::env::var_os("WINDIR")
         .map(PathBuf::from)
@@ -4652,6 +4661,33 @@ fn xna_local_runtime_installed(dir: &Path) -> bool {
 }
 
 #[cfg(windows)]
+fn stage_xna_native_runtime(dir: &Path) -> Result<(), String> {
+    let windows = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let system32 = windows.join("SysWOW64");
+    for file in XNA_NATIVE_DLLS {
+        let source = system32.join(file);
+        if source.is_file() {
+            fs::copy(&source, dir.join(file)).map_err(|error| {
+                format!(
+                    "não foi possível copiar a DLL nativa {} para a pasta do Terraria: {error}",
+                    source.display()
+                )
+            })?;
+        }
+    }
+    let required = ["xactengine3_7.dll", "xinput1_3.dll"];
+    if let Some(file) = required.iter().find(|file| !dir.join(file).is_file()) {
+        return Err(format!(
+            "a DLL nativa {} não foi encontrada no SysWOW64 nem na pasta do Terraria",
+            file
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn stage_xna_runtime(dir: &Path) -> Result<(), String> {
     for (assembly, file) in XNA_CORE_ASSEMBLIES {
         let source = xna_gac_file(assembly, file);
@@ -4669,6 +4705,7 @@ fn stage_xna_runtime(dir: &Path) -> Result<(), String> {
                 .into(),
         );
     }
+    stage_xna_native_runtime(dir)?;
     Ok(())
 }
 
