@@ -13,6 +13,9 @@
   <url type="bugtracker">https://github.com/NoteDarck/ShadowPainel/issues</url>
   <launchable type="desktop-id">io.github.notedarck.ShadowPainel.desktop</launchable>
   <releases>
+    <release version="0.11.15" date="2026-12-17">
+      <description>Baixa e instala automaticamente o DirectX End-User Runtime (June 2010) quando as DLLs nativas do XNA 4.0/Terraria não são encontradas no Windows.</description>
+    </release>
     <release version="0.11.14" date="2026-12-17">
       <description>Interpreta as sequências de escape do terminal do Terraria no Windows, limpando e redesenhando o menu de criação e a lista de mundos.</description>
     </release>

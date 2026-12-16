@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.14";
+const APP_VERSION: &str = "0.11.15";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 5_000;
@@ -4905,19 +4905,38 @@ fn bundled_xna_installer() -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
+/// Pacote oficial do DirectX End-User Runtime (June 2010). É a origem das DLLs
+/// nativas exigidas pelo XNA 4.0 / Terraria (`xactengine3_7.dll`,
+/// `xinput1_3.dll`, `d3dx9_43.dll`, `d3dcompiler_43.dll`), que o pacote
+/// gerenciado do XNA (`xnafx40_redist.msi`) não inclui.
 #[cfg(windows)]
-async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
-    // Não basta verificar se os arquivos existem na pasta do Terraria: uma
-    // tentativa anterior pode ter deixado DLLs antigas, incompletas ou de
-    // outra versão. Sempre que o runtime já estiver no GAC, reencaminhamos
-    // as cópias oficiais para o diretório do executável antes de iniciar.
-    if xna_assembly_installed() && xna_native_runtime_installed() {
-        return stage_xna_runtime(dir);
-    }
+const DIRECTX_REDIST_URL: &str =
+    "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe";
+
+/// Executa um trecho PowerShell de forma elevada (UAC). O `script` deve
+/// terminar com `exit <código>`; o valor devolvido é o código de saída.
+#[cfg(windows)]
+async fn run_elevated(script: &str) -> Result<i32, String> {
+    let bytes = script
+        .encode_utf16()
+        .flat_map(|value| value.to_le_bytes())
+        .collect::<Vec<u8>>();
+    let encoded = BASE64.encode(bytes);
+    let status = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+        .status()
+        .await
+        .map_err(|error| format!("não foi possível solicitar a elevação (UAC): {error}"))?;
+    Ok(status.code().unwrap_or_default())
+}
+
+/// Instala o Microsoft XNA Framework 4.0 (assemblies gerenciados) a partir do
+/// `xnafx40_redist.msi` distribuído junto do ShadowPainel.
+#[cfg(windows)]
+async fn install_xna_framework() -> Result<(), String> {
     let installer = bundled_xna_installer().ok_or_else(|| {
         "O Terraria precisa do Microsoft XNA Framework 4.0. O arquivo xnafx40_redist.msi não foi encontrado junto do ShadowPainel.".to_string()
     })?;
-
     let repair = xna_assembly_installed();
     let install_switch = if repair { "/fa" } else { "/i" };
     let status = Command::new("msiexec.exe")
@@ -4928,37 +4947,107 @@ async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
         .await
         .map_err(|error| format!("não foi possível executar o instalador XNA: {error}"))?;
     let code = status.code().unwrap_or_default();
-    if (!status.success() && code != 3010)
-        || !xna_assembly_installed()
-        || !xna_native_runtime_installed()
-    {
+    if (!status.success() && code != 3010) || !xna_assembly_installed() {
         let installer_text = installer.to_string_lossy().replace('\'', "''");
+        let arguments = format!("{install_switch} \"{installer_text}\" /passive /norestart");
         let script = format!(
-            "$p = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList @('{}', '{}', '/passive', '/norestart') -Wait -PassThru; exit $p.ExitCode",
-            install_switch,
-            installer_text
+            "$p = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList '{arguments}' -Wait -PassThru; exit $p.ExitCode"
         );
-        let script_bytes = script
-            .encode_utf16()
-            .flat_map(|value| value.to_le_bytes())
-            .collect::<Vec<u8>>();
-        let encoded = BASE64.encode(script_bytes);
-        let elevated = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
-            .status()
-            .await
-            .map_err(|error| {
-                format!("não foi possível solicitar a instalação elevada do XNA: {error}")
-            })?;
-        let elevated_code = elevated.code().unwrap_or_default();
-        if !elevated.success() && elevated_code != 3010 {
-            return Err(
-                format!(
-                    "o instalador XNA terminou com os códigos {code} e {elevated_code}; execute {} como administrador e tente novamente",
-                    installer.display()
-                )
-            );
+        let elevated_code = run_elevated(&script).await?;
+        if elevated_code != 0 && elevated_code != 3010 && !xna_assembly_installed() {
+            return Err(format!(
+                "o instalador XNA terminou com os códigos {code} e {elevated_code}; execute {} como administrador e tente novamente",
+                installer.display()
+            ));
         }
+    }
+    if !xna_assembly_installed() {
+        return Err(
+            "o instalador XNA terminou, mas Microsoft.Xna.Framework.dll não foi encontrado. "
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Baixa e instala o DirectX End-User Runtime (June 2010). O XNA 4.0 depende
+/// das DLLs nativas desse pacote; sem elas o Terraria falha ao iniciar.
+#[cfg(windows)]
+async fn install_directx_runtime() -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(900))
+        .build()
+        .map_err(|error| format!("não foi possível criar o cliente HTTP do DirectX: {error}"))?;
+    let bytes = client
+        .get(DIRECTX_REDIST_URL)
+        .header("User-Agent", format!("ShadowPainel/{APP_VERSION}"))
+        .send()
+        .await
+        .map_err(|error| format!("falha ao baixar o DirectX: {error}"))?
+        .error_for_status()
+        .map_err(|error| format!("o download do DirectX foi recusado: {error}"))?
+        .bytes()
+        .await
+        .map_err(|error| format!("falha ao ler o pacote do DirectX: {error}"))?;
+    if bytes.len() < 50_000_000 {
+        return Err("o pacote do DirectX chegou incompleto. Tente novamente.".into());
+    }
+    let root = std::env::temp_dir().join("ShadowPainel-directx");
+    let extract = root.join("extracted");
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    tokio::fs::create_dir_all(&extract)
+        .await
+        .map_err(|error| format!("falha ao preparar a pasta do DirectX: {error}"))?;
+    let setup = root.join("directx_Jun2010_redist.exe");
+    tokio::fs::write(&setup, &bytes)
+        .await
+        .map_err(|error| format!("falha ao salvar o pacote do DirectX: {error}"))?;
+    // O pacote é um autoextrator IExpress: /Q (silencioso), /C (apenas extrai,
+    // sem executar) e /T:<destino>, para então elevarmos o DXSETUP.
+    let extract_status = Command::new(&setup)
+        .arg("/Q")
+        .arg("/C")
+        .arg(format!("/T:{}", extract.display()))
+        .status()
+        .await
+        .map_err(|error| format!("falha ao extrair o DirectX: {error}"))?;
+    let dsetup = extract.join("DXSETUP.exe");
+    if !extract_status.success() || !dsetup.is_file() {
+        let _ = tokio::fs::remove_dir_all(&root).await;
+        return Err("não foi possível extrair o pacote do DirectX.".into());
+    }
+    // A instalação grava em SysWOW64 e exige elevação (UAC).
+    let dsetup_text = dsetup.to_string_lossy().replace('\'', "''");
+    let workdir_text = extract.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$p = Start-Process -FilePath '{dsetup_text}' -ArgumentList '/silent' -WorkingDirectory '{workdir_text}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+    );
+    let code = run_elevated(&script).await?;
+    let _ = tokio::fs::remove_dir_all(&root).await;
+    if xna_native_runtime_installed() {
+        return Ok(());
+    }
+    Err(format!(
+        "o instalador do DirectX terminou com o código {code}, mas as DLLs nativas continuam ausentes; reinicie o Windows e execute o ShadowPainel como administrador"
+    ))
+}
+
+#[cfg(windows)]
+async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
+    // Não basta verificar se os arquivos existem na pasta do Terraria: uma
+    // tentativa anterior pode ter deixado DLLs antigas, incompletas ou de
+    // outra versão. Sempre que o runtime já estiver disponível, reencaminhamos
+    // as cópias oficiais para o diretório do executável antes de iniciar.
+    if xna_assembly_installed() && xna_native_runtime_installed() {
+        return stage_xna_runtime(dir);
+    }
+    if !xna_assembly_installed() {
+        install_xna_framework().await?;
+    }
+    // O XNA 4.0 depende das DLLs nativas do DirectX End-User Runtime (June
+    // 2010), que o pacote gerenciado não fornece.
+    if !xna_native_runtime_installed() {
+        install_directx_runtime().await?;
     }
     if !xna_assembly_installed() {
         return Err(
@@ -4968,7 +5057,7 @@ async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
     }
     if !xna_native_runtime_installed() {
         return Err(
-            "o XNA gerenciado foi encontrado, mas o runtime nativo (XACT/XInput) não foi instalado; execute o ShadowPainel como administrador e tente novamente.".to_string()
+            "o runtime nativo do DirectX (XACT/XInput) não foi encontrado; execute o ShadowPainel como administrador e tente novamente.".to_string(),
         );
     }
     stage_xna_runtime(dir)
@@ -5412,7 +5501,7 @@ async fn wait_terraria_pty(
     let mut i = app.0.lock().await;
     let message = match result {
         Ok(Ok(status)) if status.exit_code() == 0xc0000142 => {
-            "Terraria não conseguiu inicializar (0xc0000142). Instale o Microsoft XNA Framework 4.0 e tente novamente.".into()
+            "Terraria não conseguiu inicializar (0xc0000142). Instale o Microsoft XNA Framework 4.0 e o DirectX End-User Runtime (June 2010) e tente novamente.".into()
         }
         Ok(Ok(status)) => format!("Servidor Terraria encerrado ({status:?})."),
         Ok(Err(error)) => format!("Erro ao aguardar o Terraria: {error}"),
