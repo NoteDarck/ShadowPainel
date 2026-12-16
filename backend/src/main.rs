@@ -547,7 +547,7 @@ fn write_e4all_toml(cfg: &E4allConfig) -> Result<PathBuf, String> {
 }
 
 fn safe(s: &str) -> bool {
-    !s.is_empty() && !s.chars().any(|c| (c.is_control() || c == '"' || c == '\\'))
+    !s.is_empty() && !s.chars().any(|c| c.is_control() || c == '"' || c == '\\')
 }
 
 fn in_range(name: &str, v: u32, min: u32, max: u32) -> Result<(), String> {
@@ -1461,7 +1461,7 @@ fn embedded_terraria_version(dir: &Path) -> Option<String> {
             if let Some(start) = text.find(marker) {
                 let version: String = text[start..]
                     .chars()
-                    .take_while(|c| (c.is_ascii_digit() || *c == '.'))
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
                     .collect();
                 if version.matches('.').count() >= 2 {
                     return Some(version);
@@ -2655,11 +2655,12 @@ async fn resolve_playit_executable(requested: Option<&str>) -> Option<String> {
         }
         return None;
     }
-    for command in (if cfg!(windows) {
+    let playit_candidates = if cfg!(windows) {
         vec!["playit.exe", "playit"]
     } else {
         vec!["playit"]
-    }) {
+    };
+    for command in playit_candidates {
         let result = tokio::time::timeout(
             Duration::from_secs(4),
             Command::new(command).arg("--version").output(),
@@ -3186,7 +3187,7 @@ fn sync_external_terraria_players(i: &mut Inner) {
             .map(|(_, value)| value)
             .unwrap_or(&line[..marker])
             .trim()
-            .trim_matches(|c: char| (c == ':' || c == '-' || c == '>' || c.is_whitespace()))
+            .trim_matches(|c: char| c == ':' || c == '-' || c == '>' || c.is_whitespace())
             .to_string();
         if name.is_empty() || name.len() > 64 {
             continue;
@@ -3283,7 +3284,7 @@ fn sync_external_terraria_process(i: &mut Inner) {
                 .map(|(_, value)| value)
                 .unwrap_or(&line[..marker])
                 .trim()
-                .trim_matches(|c: char| (c == ':' || c == '-' || c == '>' || c.is_whitespace()))
+                .trim_matches(|c: char| c == ':' || c == '-' || c == '>' || c.is_whitespace())
                 .to_string();
             if name.is_empty() || name.len() > 64 {
                 continue;
@@ -5773,21 +5774,6 @@ async fn start(State(app): State<AppState>) -> ApiResult {
         let i = app.0.lock().await;
         i.cfg.kind == "terraria"
     };
-    #[cfg(windows)]
-    if is_terraria && i.cfg.loader != "terraria-vanilla" {
-        let (loader, dir) = {
-            let i = app.0.lock().await;
-            (i.cfg.loader.clone(), expand(&i.cfg.server_dir))
-        };
-        if loader == "terraria-vanilla" {
-            ensure_terraria_xna(&dir).await.map_err(|error| {
-                err(
-                    StatusCode::PRECONDITION_FAILED,
-                    format!("Não foi possível preparar o Terraria: {error}"),
-                )
-            })?;
-        }
-    }
     let java_path = if is_terraria {
         String::new()
     } else {
@@ -6992,10 +6978,7 @@ fn offline_uuid(name: &str) -> String {
 }
 
 fn valid_player_name(name: &str) -> bool {
-    (3..=16).contains(&name.len())
-        && name
-            .chars()
-            .all(|c| (c.is_ascii_alphanumeric() || c == '_'))
+    (3..=16).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 async fn whitelist_view(base: &Path) -> Result<Value, ApiErr> {
@@ -10016,7 +9999,7 @@ fn valid_project_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .chars()
-            .all(|c| (c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 fn value_id(value: &Value) -> Option<String> {
