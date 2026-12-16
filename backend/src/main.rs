@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.15";
+const APP_VERSION: &str = "0.11.16";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 5_000;
@@ -4832,10 +4832,12 @@ fn xna_native_runtime_installed() -> bool {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let syswow64 = windows.join("SysWOW64");
-    let xact_installed = ["xactengine3_7.dll", "xactengine3_6.dll"]
-        .iter()
-        .any(|file| syswow64.join(file).is_file());
-    xact_installed && syswow64.join("xinput1_3.dll").is_file()
+    // O XNA 4.0 (base do Terraria) carrega a engine XACT 3.7 em
+    // `xactengine3_7.dll`. Versões anteriores (3.6) não substituem essa
+    // dependência; por isso exigimos a 3.7 aqui. Aceitar a 3.6 faria o
+    // ShadowPainel pular a instalação do DirectX e depois falhar ao preparar
+    // as DLLs nativas junto do Terraria.
+    syswow64.join("xactengine3_7.dll").is_file() && syswow64.join("xinput1_3.dll").is_file()
 }
 
 #[cfg(windows)]

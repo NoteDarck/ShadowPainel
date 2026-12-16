@@ -13,6 +13,9 @@
   <url type="bugtracker">https://github.com/NoteDarck/ShadowPainel/issues</url>
   <launchable type="desktop-id">io.github.notedarck.ShadowPainel.desktop</launchable>
   <releases>
+    <release version="0.11.16" date="2026-12-17">
+      <description>Exige a xactengine3_7.dll do XNA 4.0/Terraria, forçando a instalação do DirectX End-User Runtime quando apenas a xactengine3_6.dll está presente.</description>
+    </release>
     <release version="0.11.15" date="2026-12-17">
       <description>Baixa e instala automaticamente o DirectX End-User Runtime (June 2010) quando as DLLs nativas do XNA 4.0/Terraria não são encontradas no Windows.</description>
     </release>
