@@ -50,7 +50,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const APP_VERSION: &str = "0.11.9";
+const APP_VERSION: &str = "0.11.14";
 const MCJARS_API: &str = "https://mcjars.app/api/v2/builds";
 
 const MAX_LOGS: usize = 5_000;
@@ -289,8 +289,7 @@ fn validate_server_dir_value(value: &str) -> Result<(), String> {
     }
     if value.trim_matches(['\\', '/']).is_empty() || matches!(value, "." | "..") {
         return Err(
-            "A pasta do servidor é inválida. Escolha uma pasta específica, como C:\\Servidores\\Terraria."
-                .into(),
+            "A pasta do servidor é inválida. Escolha uma pasta específica, como C:\\Servidores\\Terraria.".into()
         );
     }
 
@@ -302,8 +301,7 @@ fn validate_server_dir_value(value: &str) -> Result<(), String> {
         && matches!(bytes[2], b'\\' | b'/')
     {
         return Err(
-            "Escolha uma pasta dentro da unidade, não a raiz da unidade (por exemplo, use C:\\Servidores\\Terraria)."
-                .into(),
+            "Escolha uma pasta dentro da unidade, não a raiz da unidade (por exemplo, use C:\\Servidores\\Terraria).".into()
         );
     }
     Ok(())
@@ -361,9 +359,11 @@ fn qr_svg(data: &str) -> Option<String> {
             }
         }
     }
-    Some(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size} {size}\" shape-rendering=\"crispEdges\"><rect width=\"{size}\" height=\"{size}\" fill=\"#ffffff\"/><path d=\"{path}\" fill=\"#080a10\"/></svg>"
-    ))
+    Some(
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size} {size}\" shape-rendering=\"crispEdges\"><rect width=\"{size}\" height=\"{size}\" fill=\"#ffffff\"/><path d=\"{path}\" fill=\"#080a10\"/></svg>"
+        )
+    )
 }
 
 fn default_minecraft_dir() -> String {
@@ -547,7 +547,7 @@ fn write_e4all_toml(cfg: &E4allConfig) -> Result<PathBuf, String> {
 }
 
 fn safe(s: &str) -> bool {
-    !s.is_empty() && !s.chars().any(|c| c.is_control() || c == '"' || c == '\\')
+    !s.is_empty() && !s.chars().any(|c| (c.is_control() || c == '"' || c == '\\'))
 }
 
 fn in_range(name: &str, v: u32, min: u32, max: u32) -> Result<(), String> {
@@ -1185,19 +1185,26 @@ fn terraria_platform_label() -> &'static str {
 
 fn terraria_native_candidates() -> &'static [&'static str] {
     if cfg!(windows) {
-        &["TerrariaServer.exe", "start-tModLoaderServer.bat"]
+        &["TerrariaServer.exe"]
     } else if cfg!(target_os = "macos") {
         &[
             "Terraria Server.app/Contents/MacOS/TerrariaServer.bin.osx",
             "TerrariaServer.bin.osx",
-            "start-tModLoaderServer.sh",
         ]
     } else if cfg!(target_os = "linux") {
-        &[
-            "TerrariaServer.bin.x86_64",
-            "start-tModLoaderServer.sh",
-            "tModLoaderServer",
-        ]
+        &["TerrariaServer.bin.x86_64"]
+    } else {
+        &[]
+    }
+}
+
+fn terraria_tmodloader_candidates() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["start-tModLoaderServer.bat"]
+    } else if cfg!(target_os = "macos") {
+        &["start-tModLoaderServer.sh"]
+    } else if cfg!(target_os = "linux") {
+        &["start-tModLoaderServer.sh", "tModLoaderServer"]
     } else {
         &[]
     }
@@ -1261,6 +1268,9 @@ fn terraria_size_number(value: &str) -> &'static str {
     }
 }
 
+/// Grava serverconfig.txt do Terraria vanilla garantindo que ele não entre no menu
+/// interativo: se o mundo existe, escreve `world=`; se não existe, escreve
+/// `autocreate=` + `worldname=` + `seed=` + `difficulty=`.
 fn prepare_terraria_server_config(
     dir: &Path,
     world: &TerrariaWorldConfig,
@@ -1274,6 +1284,7 @@ fn prepare_terraria_server_config(
         fs::create_dir_all(parent)
             .map_err(|e| format!("não foi possível criar a pasta do mundo: {e}"))?;
     }
+
     let mut config = format!(
         "worldpath={}\nworldname={}\nmaxplayers={}\nport={}\nupnp={}\nsecure={}\n",
         worlds_dir.display(),
@@ -1289,9 +1300,12 @@ fn prepare_terraria_server_config(
     if !world.motd.is_empty() {
         config.push_str(&format!("motd={}\n", world.motd));
     }
+
     if world_path.is_file() {
+        // Mundo existe: carrega direto, sem menu
         config = format!("world={}\n{config}", world_path.display());
     } else {
+        // Mundo não existe: autocria e inicia direto, sem menu
         config.push_str(&format!(
             "autocreate={}\nworldname={}\nseed={}\ndifficulty={}\n",
             terraria_size_number(&world.size),
@@ -1300,6 +1314,7 @@ fn prepare_terraria_server_config(
             terraria_difficulty_number(&world.difficulty)
         ));
     }
+
     let config_path = dir.join("serverconfig.txt");
     fs::write(&config_path, config)
         .map_err(|error| format!("não foi possível gravar a configuração do Terraria: {error}"))?;
@@ -1308,10 +1323,25 @@ fn prepare_terraria_server_config(
 
 fn list_terraria_worlds(dir: &Path) -> Vec<Value> {
     let root = dir.join("Worlds");
-    let mut worlds = fs::read_dir(root).ok().into_iter().flatten().flatten().filter_map(|entry| {
-        let path = entry.path();
-        (path.extension().and_then(|v| v.to_str()).is_some_and(|v| v.eq_ignore_ascii_case("wld")) && path.is_file()).then(|| json!({"name": path.file_stem().and_then(|v| v.to_str()).unwrap_or_default(), "path": path.display().to_string()}))
-    }).collect::<Vec<_>>();
+    let mut worlds = fs
+        ::read_dir(root)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            (
+                path
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("wld")) && path.is_file()
+            ).then(
+                ||
+                    json!({"name": path.file_stem().and_then(|v| v.to_str()).unwrap_or_default(), "path": path.display().to_string()})
+            )
+        })
+        .collect::<Vec<_>>();
     worlds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     worlds
 }
@@ -1423,13 +1453,15 @@ fn embedded_terraria_version(dir: &Path) -> Option<String> {
         dir.join("Terraria Server.app/Contents/MacOS/TerrariaServer.bin.osx"),
     ];
     for path in candidates {
-        let Ok(bytes) = fs::read(path) else { continue };
+        let Ok(bytes) = fs::read(path) else {
+            continue;
+        };
         let text = String::from_utf8_lossy(&bytes);
         for marker in ["1.4.6.", "1.4.5.", "1.4.4.", "1.4.3."] {
             if let Some(start) = text.find(marker) {
                 let version: String = text[start..]
                     .chars()
-                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .take_while(|c| (c.is_ascii_digit() || *c == '.'))
                     .collect();
                 if version.matches('.').count() >= 2 {
                     return Some(version);
@@ -1725,6 +1757,13 @@ async fn terraria_workshop_install(
 }
 
 fn detect_launch(dir: &Path) -> Option<Launch> {
+    // Prioridade máxima: tModLoader
+    for native in terraria_tmodloader_candidates() {
+        if dir.join(native).is_file() {
+            return Some(Launch::Native((*native).into()));
+        }
+    }
+    // Terraria vanilla
     for native in terraria_native_candidates() {
         if dir.join(native).is_file() {
             return Some(Launch::Native((*native).into()));
@@ -1816,6 +1855,90 @@ fn detect_launch(dir: &Path) -> Option<Launch> {
         }
     }
     None
+}
+
+/// Detecta se o servidor atual é Terraria + tModLoader
+#[cfg(windows)]
+fn is_terraria_tmodloader(kind: &str, loader: &str) -> bool {
+    kind == "terraria" && loader == "terraria-tmodloader"
+}
+
+/// Diretório de saves do tModLoader (separado do Terraria vanilla)
+#[cfg(windows)]
+fn tmodloader_save_dir() -> PathBuf {
+    if let Ok(docs) = std::env::var("USERPROFILE") {
+        return PathBuf::from(docs)
+            .join("Documents")
+            .join("My Games")
+            .join("Terraria")
+            .join("tModLoader");
+    }
+    home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("My Games")
+        .join("Terraria")
+        .join("tModLoader")
+}
+
+/// Garante que o serverconfig.txt do tModLoader existe e aponta para o mundo correto.
+/// Se o mundo já existe, escreve `world=`. Se não existe, escreve `autocreate=` +
+/// `worldname=` + `seed=` + `difficulty=`. Em ambos os casos, o TerrariaServer
+/// carrega/cria o mundo e inicia direto — sem entrar no menu "Choose World".
+#[cfg(windows)]
+fn prepare_tmodloader_config(dir: &Path, world: &TerrariaWorldConfig) -> Result<PathBuf, String> {
+    validate_terraria_world_config(world)?;
+
+    // O tModLoader usa o diretório de saves próprio, não `Worlds/` do servidor
+    let save_root = tmodloader_save_dir();
+    let worlds_dir = save_root.join("Worlds");
+    fs::create_dir_all(&worlds_dir)
+        .map_err(|e| format!("não foi possível criar pasta de mundos tModLoader: {e}"))?;
+
+    let world_name = world.name.trim();
+    let world_file = worlds_dir.join(format!("{world_name}.wld"));
+
+    // Se world_path já aponta para um arquivo existente, respeita
+    let user_world = dir.join(&world.world_path);
+    let final_world = if user_world.is_file() {
+        user_world.clone()
+    } else {
+        world_file.clone()
+    };
+
+    let mut config = String::new();
+
+    // worldpath e worldname sempre presentes
+    config.push_str(&format!("worldpath={}\n", worlds_dir.display()));
+    config.push_str(&format!("worldname={world_name}\n"));
+
+    // Se o mundo existe: carrega direto (não entra no menu)
+    if final_world.is_file() {
+        config.push_str(&format!("world={}\n", final_world.display()));
+    } else {
+        // Se não existe: autocria e inicia direto (também não entra no menu)
+        config.push_str(&format!(
+            "autocreate={}\nseed={}\ndifficulty={}\n",
+            terraria_size_number(&world.size),
+            world.seed.trim(),
+            terraria_difficulty_number(&world.difficulty)
+        ));
+    }
+
+    config.push_str(&format!("maxplayers={}\n", world.max_players));
+    config.push_str(&format!("port={}\n", world.port));
+    config.push_str(&format!("upnp={}\n", if world.upnp { 1 } else { 0 }));
+    config.push_str(&format!("secure={}\n", if world.secure { 1 } else { 0 }));
+    if !world.password.is_empty() {
+        config.push_str(&format!("password={}\n", world.password));
+    }
+    if !world.motd.is_empty() {
+        config.push_str(&format!("motd={}\n", world.motd));
+    }
+
+    let config_path = dir.join("serverconfig.txt");
+    fs::write(&config_path, config)
+        .map_err(|e| format!("não foi possível gravar serverconfig.txt: {e}"))?;
+    Ok(config_path)
 }
 
 fn infer_loader(dir: &Path) -> String {
@@ -1953,7 +2076,9 @@ fn safe_pack_path(base: &Path, relative: &str) -> Option<PathBuf> {
         match component {
             Component::Normal(part) => out.push(part),
             Component::CurDir => {}
-            _ => return None,
+            _ => {
+                return None;
+            }
         }
     }
     (out != base).then_some(out)
@@ -2127,7 +2252,12 @@ fn validate_content_target(
             "Mods precisam de Fabric, Quilt, Forge ou NeoForge no servidor.",
         ))
     } else if kind == "plugins" {
-        Err(err(StatusCode::BAD_REQUEST, "Plugins precisam de Paper/Purpur ou de um servidor híbrido compatível (Arclight, Magma ou Mohist)."))
+        Err(
+            err(
+                StatusCode::BAD_REQUEST,
+                "Plugins precisam de Paper/Purpur ou de um servidor híbrido compatível (Arclight, Magma ou Mohist)."
+            )
+        )
     } else {
         Err(err(StatusCode::BAD_REQUEST, "Tipo de conteúdo inválido."))
     }
@@ -2162,7 +2292,9 @@ fn split_loader_id(id: &str) -> Option<(String, String)> {
         "neoforge" => "neoforge",
         "fabric" => "fabric",
         "quilt" => "quilt",
-        _ => return None,
+        _ => {
+            return None;
+        }
     };
     Some((kind.into(), version.into()))
 }
@@ -2380,6 +2512,17 @@ impl Inner {
     }
 }
 
+/// Resposta à consulta de posição do cursor (ESC[6n) do ConPTY no Windows.
+/// Sem esta resposta, o ConPTY bloqueia o processo filho antes de qualquer saída.
+#[cfg(windows)]
+const CONPTY_DSR_REPLY: &[u8] = b"\x1b[1;1R";
+
+/// Verifica se um chunk de saída contém a consulta DSR (ESC[6n) do ConPTY.
+#[cfg(windows)]
+fn contains_dsr_query(chunk: &[u8]) -> bool {
+    chunk.windows(4).any(|w| w == b"\x1b[6n")
+}
+
 #[derive(Clone)]
 struct AppState(Arc<Mutex<Inner>>);
 
@@ -2512,11 +2655,11 @@ async fn resolve_playit_executable(requested: Option<&str>) -> Option<String> {
         }
         return None;
     }
-    for command in if cfg!(windows) {
+    for command in (if cfg!(windows) {
         vec!["playit.exe", "playit"]
     } else {
         vec!["playit"]
-    } {
+    }) {
         let result = tokio::time::timeout(
             Duration::from_secs(4),
             Command::new(command).arg("--version").output(),
@@ -2815,7 +2958,7 @@ fn view(i: &mut Inner) -> View {
     let total_memory_mb = i.sys.total_memory() / 1024 / 1024;
     let limit_memory_mb = i.cfg.memory_limit_gb * 1024;
     let memory_percent = if limit_memory_mb > 0 {
-        (memory_mb as f32 / limit_memory_mb as f32 * 100.0).min(999.0)
+        (((memory_mb as f32) / (limit_memory_mb as f32)) * 100.0).min(999.0)
     } else {
         0.0
     };
@@ -2838,7 +2981,7 @@ fn view(i: &mut Inner) -> View {
                 "Limite: {} GB{}.",
                 i.cfg.memory_limit_gb,
                 if total_memory_mb > 0 {
-                    format!(" · PC tem {:.1} GB", total_memory_mb as f64 / 1024.0)
+                    format!(" · PC tem {:.1} GB", (total_memory_mb as f64) / 1024.0)
                 } else {
                     String::new()
                 }
@@ -2859,8 +3002,7 @@ fn view(i: &mut Inner) -> View {
         advice.push("Aumente a memória do servidor para pelo menos 2 GB.".into());
     } else if memory_percent >= 78.0 {
         advice.push(
-            "O servidor está perto do limite de RAM. Reduza mods ou aumente o limite se houver RAM sobrando."
-                .into(),
+            "O servidor está perto do limite de RAM. Reduza mods ou aumente o limite se houver RAM sobrando.".into()
         );
     }
 
@@ -2874,7 +3016,7 @@ fn view(i: &mut Inner) -> View {
     }
     let (disk_level, disk_detail) = match (disk_available, disk_total) {
         (Some(available), Some(total)) => {
-            let gb = available as f64 / 1024.0 / 1024.0 / 1024.0;
+            let gb = (available as f64) / 1024.0 / 1024.0 / 1024.0;
             let level = if gb < 2.0 {
                 HealthLevel::Danger
             } else if gb < 10.0 {
@@ -2886,7 +3028,7 @@ fn view(i: &mut Inner) -> View {
                 level,
                 format!(
                     "{gb:.1} GB livres de {:.1} GB.",
-                    total as f64 / 1024.0 / 1024.0 / 1024.0
+                    (total as f64) / 1024.0 / 1024.0 / 1024.0
                 ),
             )
         }
@@ -3044,7 +3186,7 @@ fn sync_external_terraria_players(i: &mut Inner) {
             .map(|(_, value)| value)
             .unwrap_or(&line[..marker])
             .trim()
-            .trim_matches(|c: char| c == ':' || c == '-' || c == '>' || c.is_whitespace())
+            .trim_matches(|c: char| (c == ':' || c == '-' || c == '>' || c.is_whitespace()))
             .to_string();
         if name.is_empty() || name.len() > 64 {
             continue;
@@ -3104,56 +3246,96 @@ fn sync_external_terraria_log(i: &mut Inner) {
 
 #[cfg(windows)]
 fn sync_external_terraria_process(i: &mut Inner) {
-    if i.cfg.kind != "terraria" || i.cfg.loader != "terraria-vanilla" {
+    // Só sincroniza se for Terraria (vanilla ou tModLoader)
+    if i.cfg.kind != "terraria" {
         return;
     }
-    i.sys.refresh_processes(ProcessesToUpdate::All, true);
-    let server_dir = expand(&i.cfg.server_dir);
-    let expected_parent = resolved_directory(&server_dir)
-        .unwrap_or(server_dir)
-        .to_string_lossy()
-        .to_string();
-    let found = i.sys.processes().iter().find_map(|(pid, process)| {
-        let executable = process.exe()?;
-        let parent = executable.parent()?;
-        let parent = resolved_directory(parent).ok()?;
-        if parent
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&expected_parent)
-            && executable.file_name().is_some_and(|name| {
-                name.to_string_lossy()
-                    .eq_ignore_ascii_case("TerrariaServer.exe")
-            })
-        {
-            Some(pid.as_u32())
-        } else {
-            None
-        }
-    });
 
-    match found {
-        Some(pid) => {
-            if i.status == Status::Offline {
-                i.status = Status::Online;
-                i.started = Some(Utc::now());
-                i.push(
-                    "TerrariaServer.exe detectado. O servidor está sendo administrado pelo console real do Windows.",
-                    "success",
-                );
+    let is_tmod = i.cfg.loader == "terraria-tmodloader";
+    let server_dir = expand(&i.cfg.server_dir);
+    let log_path = if is_tmod {
+        // tModLoader escreve em server.log na pasta do servidor
+        server_dir.join("server.log")
+    } else {
+        server_dir.join("server.log")
+    };
+
+    // Sincroniza jogadores
+    if let Ok(text) = std::fs::read_to_string(&log_path) {
+        let start = text.len().saturating_sub(512 * 1024);
+        let tail = text.get(start..).unwrap_or(&text);
+        let mut players = HashSet::new();
+        for line in tail.lines() {
+            let lower = line.to_ascii_lowercase();
+            let (marker, joined) = if let Some(pos) = lower.find(" has joined") {
+                (pos, true)
+            } else if let Some(pos) = lower.find(" joined the game") {
+                (pos, true)
+            } else if let Some(pos) = lower.find(" has left") {
+                (pos, false)
+            } else if let Some(pos) = lower.find(" left the game") {
+                (pos, false)
+            } else {
+                continue;
+            };
+            let name = line[..marker]
+                .rsplit_once(']')
+                .map(|(_, value)| value)
+                .unwrap_or(&line[..marker])
+                .trim()
+                .trim_matches(|c: char| (c == ':' || c == '-' || c == '>' || c.is_whitespace()))
+                .to_string();
+            if name.is_empty() || name.len() > 64 {
+                continue;
             }
-            sync_external_terraria_players(i);
-            sync_external_terraria_log(i);
-            i.pid = Some(pid);
+            if joined {
+                players.insert(name);
+            } else {
+                players.remove(&name);
+            }
         }
-        None if i.status == Status::Online && i.stdin.is_none() && i.kill_tx.is_none() => {
-            i.status = Status::Offline;
-            i.pid = None;
-            i.started = None;
-            i.players = 0;
-            i.external_log_offset = 0;
-            i.push("TerrariaServer.exe não está mais em execução.", "muted");
+        i.players = players.len() as u32;
+    }
+
+    // Sincroniza logs
+    let Ok(metadata) = std::fs::metadata(&log_path) else {
+        return;
+    };
+    let length = metadata.len();
+    if length < i.external_log_offset {
+        i.external_log_offset = 0;
+    }
+    if i.external_log_offset == 0 && length > 512 * 1024 {
+        i.external_log_offset = length - 512 * 1024;
+    }
+    if length == i.external_log_offset {
+        return;
+    }
+    let Ok(mut file) = std::fs::File::open(&log_path) else {
+        return;
+    };
+    if file.seek(SeekFrom::Start(i.external_log_offset)).is_err() {
+        return;
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return;
+    }
+    i.external_log_offset = length;
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
         }
-        None => {}
+        let lower = line.to_ascii_lowercase();
+        let kind = if lower.contains("error") || lower.contains("exception") {
+            "error"
+        } else if lower.contains("warn") || lower.contains("failed") {
+            "warning"
+        } else {
+            "info"
+        };
+        i.push(line, kind);
     }
 }
 
@@ -3279,7 +3461,9 @@ async fn pump<R: AsyncRead + Unpin>(app: AppState, server_dir: String, mut reade
         };
         let count = match read {
             Ok(count) => count,
-            Err(_) => break,
+            Err(_) => {
+                break;
+            }
         };
         if count == 0 {
             break;
@@ -3762,12 +3946,12 @@ async fn import_server_jar(
 
     let tmp = dir.join(".shadowpainel-import-server.jar.tmp");
     let jar = dir.join("server.jar");
-    let write_result: std::io::Result<()> = async {
+    let write_result: std::io::Result<()> = (async {
         tokio::fs::create_dir_all(&dir).await?;
         tokio::fs::write(&tmp, &body).await?;
         tokio::fs::rename(&tmp, &jar).await?;
         Ok(())
-    }
+    })
     .await;
     if let Err(e) = write_result {
         let _ = tokio::fs::remove_file(&tmp).await;
@@ -3928,7 +4112,7 @@ fn create_server_export_blocking(
         }
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
-            .large_file(metadata.len() > u32::MAX as u64);
+            .large_file(metadata.len() > (u32::MAX as u64));
         zip.start_file(entry_name, options)
             .map_err(|e| e.to_string())?;
         let mut source = fs::File::open(path).map_err(|e| e.to_string())?;
@@ -4274,7 +4458,7 @@ async fn import_server_export(
     let token = new_trash_token();
     let zip_path = parent.join(format!(".shadowpainel-import-{token}.zip"));
     let staging = parent.join(format!(".shadowpainel-import-{token}"));
-    let result: Result<(ServerExportManifest, u64), ApiErr> = async {
+    let result: Result<(ServerExportManifest, u64), ApiErr> = (async {
         let uploaded = save_upload(body, &zip_path, MAX_SERVER_EXPORT_BYTES).await?;
         if uploaded < 22 {
             return Err(err(
@@ -4334,7 +4518,7 @@ async fn import_server_export(
             )
         })?;
         Ok((manifest, uploaded))
-    }
+    })
     .await;
 
     let _ = tokio::fs::remove_file(&zip_path).await;
@@ -4431,7 +4615,7 @@ fn prepare_terraria_windows_batch(dir: &Path) -> Result<PathBuf, String> {
         "echo Diagnostico salvo em: %SHADOWPAINEL_LOG%\r\n",
         "echo O console permanecera aberto para leitura do erro.\r\n",
         "pause\r\n",
-        "popd\r\n",
+        "popd\r\n"
     );
     if !batch.is_file() {
         fs::write(&batch, content).map_err(|error| {
@@ -4750,7 +4934,8 @@ async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
         let installer_text = installer.to_string_lossy().replace('\'', "''");
         let script = format!(
             "$p = Start-Process -FilePath 'msiexec.exe' -Verb RunAs -ArgumentList @('{}', '{}', '/passive', '/norestart') -Wait -PassThru; exit $p.ExitCode",
-            install_switch, installer_text
+            install_switch,
+            installer_text
         );
         let script_bytes = script
             .encode_utf16()
@@ -4766,10 +4951,12 @@ async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
             })?;
         let elevated_code = elevated.code().unwrap_or_default();
         if !elevated.success() && elevated_code != 3010 {
-            return Err(format!(
-                "o instalador XNA terminou com os códigos {code} e {elevated_code}; execute {} como administrador e tente novamente",
-                installer.display()
-            ));
+            return Err(
+                format!(
+                    "o instalador XNA terminou com os códigos {code} e {elevated_code}; execute {} como administrador e tente novamente",
+                    installer.display()
+                )
+            );
         }
     }
     if !xna_assembly_installed() {
@@ -4780,11 +4967,293 @@ async fn ensure_terraria_xna(dir: &Path) -> Result<(), String> {
     }
     if !xna_native_runtime_installed() {
         return Err(
-            "o XNA gerenciado foi encontrado, mas o runtime nativo (XACT/XInput) não foi instalado; execute o ShadowPainel como administrador e tente novamente."
-                .to_string(),
+            "o XNA gerenciado foi encontrado, mas o runtime nativo (XACT/XInput) não foi instalado; execute o ShadowPainel como administrador e tente novamente.".to_string()
         );
     }
     stage_xna_runtime(dir)
+}
+
+/// Emulador mínimo de terminal para o console do Terraria no Windows.
+///
+/// O TerrariaServer redesenha o menu de criação e a lista de mundos com
+/// `Console.Clear()` e posicionamento de cursor. Como o ConPTY entrega esse
+/// desenho como sequências de escape, aplicamos os comandos de limpeza,
+/// cursor e escrita em uma grade de células para exibir a tela atual em vez de
+/// apenas anexar linhas ao console.
+#[cfg(windows)]
+struct TermScreen {
+    rows: usize,
+    cols: usize,
+    cells: Vec<Vec<char>>,
+    row: usize,
+    col: usize,
+}
+
+#[cfg(windows)]
+impl TermScreen {
+    fn new(rows: usize, cols: usize) -> Self {
+        let rows = rows.max(1);
+        let cols = cols.max(1);
+        Self {
+            rows,
+            cols,
+            cells: vec![vec![' '; cols]; rows],
+            row: 0,
+            col: 0,
+        }
+    }
+
+    fn blank_row(&self) -> Vec<char> {
+        vec![' '; self.cols]
+    }
+
+    fn newline(&mut self) {
+        if self.row + 1 < self.rows {
+            self.row += 1;
+        } else {
+            self.cells.remove(0);
+            self.cells.push(self.blank_row());
+        }
+    }
+
+    fn put_char(&mut self, ch: char) {
+        if self.col >= self.cols {
+            self.col = 0;
+            self.newline();
+        }
+        self.cells[self.row][self.col] = ch;
+        self.col += 1;
+    }
+
+    fn move_up(&mut self, n: usize) {
+        self.row = self.row.saturating_sub(n);
+    }
+
+    fn move_down(&mut self, n: usize) {
+        self.row = (self.row + n).min(self.rows - 1);
+    }
+
+    fn move_right(&mut self, n: usize) {
+        self.col = (self.col + n).min(self.cols - 1);
+    }
+
+    fn move_left(&mut self, n: usize) {
+        self.col = self.col.saturating_sub(n);
+    }
+
+    fn erase_line(&mut self, mode: u32) {
+        let row_index = self.row.min(self.rows - 1);
+        let col = self.col.min(self.cols - 1);
+        let (start, end) = match mode {
+            1 => (0, col + 1),
+            2 => (0, self.cols),
+            _ => (col, self.cols),
+        };
+        let row = &mut self.cells[row_index];
+        for cell in row.iter_mut().take(end).skip(start) {
+            *cell = ' ';
+        }
+    }
+
+    fn erase_display(&mut self, mode: u32) {
+        if mode == 2 || mode == 3 {
+            let blank = self.blank_row();
+            for row in self.cells.iter_mut() {
+                *row = blank.clone();
+            }
+            return;
+        }
+        self.erase_line(if mode == 1 { 1 } else { 0 });
+        let (start, end) = if mode == 1 {
+            (0, self.row.min(self.rows))
+        } else {
+            ((self.row + 1).min(self.rows), self.rows)
+        };
+        let blank = self.blank_row();
+        for row in self.cells.iter_mut().take(end).skip(start) {
+            *row = blank.clone();
+        }
+    }
+
+    fn apply_csi(&mut self, params: &str, final_byte: char) {
+        let numeric = params.trim_start_matches(|c: char| matches!(c, '?' | '>' | '<' | '=' | '!'));
+        let nums: Vec<u32> = if numeric.is_empty() {
+            Vec::new()
+        } else {
+            numeric
+                .split(';')
+                .map(|part| part.parse::<u32>().unwrap_or(0))
+                .collect()
+        };
+        let amount = |index: usize| -> usize {
+            match nums.get(index).copied() {
+                Some(0) | None => 1,
+                Some(value) => value as usize,
+            }
+        };
+        match final_byte {
+            'A' | 'e' => self.move_up(amount(0)),
+            'B' => self.move_down(amount(0)),
+            'C' | 'a' => self.move_right(amount(0)),
+            'D' => self.move_left(amount(0)),
+            'E' => {
+                self.move_down(amount(0));
+                self.col = 0;
+            }
+            'F' => {
+                self.move_up(amount(0));
+                self.col = 0;
+            }
+            'G' | '`' => self.col = amount(0).saturating_sub(1).min(self.cols - 1),
+            'H' | 'f' => {
+                self.row = amount(0).saturating_sub(1).min(self.rows - 1);
+                self.col = amount(1).saturating_sub(1).min(self.cols - 1);
+            }
+            'J' => self.erase_display(nums.first().copied().unwrap_or(0)),
+            'K' => self.erase_line(nums.first().copied().unwrap_or(0)),
+            _ => {}
+        }
+    }
+
+    /// Consome uma sequência de escape que começa em `chars[start]` (ESC).
+    /// Devolve o índice seguinte ou `None` quando a sequência está incompleta.
+    fn consume_escape(&mut self, chars: &[char], start: usize) -> Option<usize> {
+        let mut index = start + 1;
+        if index >= chars.len() {
+            return None;
+        }
+        match chars[index] {
+            '[' => {
+                index += 1;
+                let param_start = index;
+                while index < chars.len() {
+                    let current = chars[index];
+                    if ('\u{40}'..='\u{7e}').contains(&current) {
+                        let params: String = chars[param_start..index].iter().collect();
+                        self.apply_csi(&params, current);
+                        return Some(index + 1);
+                    }
+                    if !('\u{20}'..='\u{3f}').contains(&current) {
+                        return Some(index + 1);
+                    }
+                    index += 1;
+                }
+                None
+            }
+            ']' => {
+                index += 1;
+                while index < chars.len() {
+                    if chars[index] == '\u{7}' {
+                        return Some(index + 1);
+                    }
+                    if chars[index] == '\u{1b}' {
+                        if index + 1 >= chars.len() {
+                            return None;
+                        }
+                        if chars[index + 1] == '\\' {
+                            return Some(index + 2);
+                        }
+                    }
+                    index += 1;
+                }
+                None
+            }
+            '(' | ')' | '*' | '+' | '#' | '%' => {
+                if index + 1 < chars.len() {
+                    Some(index + 2)
+                } else {
+                    None
+                }
+            }
+            _ => Some(index + 1),
+        }
+    }
+
+    /// Aplica um trecho de saída do ConPTY. Devolve o sufixo incompleto
+    /// (por exemplo, uma sequência de escape cortada no meio) para a próxima
+    /// leitura.
+    fn feed(&mut self, input: &str) -> String {
+        let chars: Vec<char> = input.chars().collect();
+        let mut index = 0;
+        while index < chars.len() {
+            let current = chars[index];
+            match current {
+                '\u{1b}' => match self.consume_escape(&chars, index) {
+                    Some(next) => index = next,
+                    None => return chars[index..].iter().collect(),
+                },
+                '\n' => {
+                    self.newline();
+                    index += 1;
+                }
+                '\r' => {
+                    self.col = 0;
+                    index += 1;
+                }
+                '\u{8}' => {
+                    self.col = self.col.saturating_sub(1);
+                    index += 1;
+                }
+                '\t' => {
+                    self.col = (((self.col / 8) + 1) * 8).min(self.cols - 1);
+                    index += 1;
+                }
+                control if (control as u32) < 0x20 => {
+                    index += 1;
+                }
+                printable => {
+                    self.put_char(printable);
+                    index += 1;
+                }
+            }
+        }
+        String::new()
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .cells
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .copied()
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        while lines.last().is_some_and(|line| line.is_empty()) {
+            lines.pop();
+        }
+        lines
+    }
+}
+
+/// Substitui o conteúdo do console pela tela atual do terminal do Terraria.
+#[cfg(windows)]
+fn set_console_lines(i: &mut Inner, server_dir: &str, lines: Vec<String>) {
+    let entries: VecDeque<LogLine> = lines
+        .into_iter()
+        .map(|text| LogLine {
+            time: String::new(),
+            kind: log_kind(&text).to_string(),
+            text,
+        })
+        .collect();
+    if i.cfg.server_dir == server_dir {
+        i.logs = entries;
+    } else {
+        i.logs_by_server.insert(server_dir.to_owned(), entries);
+    }
+}
+
+/// Responde à consulta de posição do cursor (ESC[6n) enviada pelo ConPTY.
+#[cfg(windows)]
+fn reply_dsr_query(writer: &Arc<StdMutex<Box<dyn StdWrite + Send>>>) {
+    if let Ok(mut handle) = writer.lock() {
+        let _ = handle.write_all(CONPTY_DSR_REPLY);
+        let _ = handle.flush();
+    }
 }
 
 #[cfg(windows)]
@@ -4792,6 +5261,7 @@ struct TerrariaPtyProcess {
     child: Box<dyn PtyChild + Send>,
     reader: Box<dyn Read + Send>,
     input: ProcessInput,
+    writer: Arc<StdMutex<Box<dyn StdWrite + Send>>>,
     pid: Option<u32>,
 }
 
@@ -4838,22 +5308,31 @@ fn spawn_terraria_pty(
         .master
         .take_writer()
         .map_err(|e| format!("falha ao abrir escrita do ConPTY: {e}"))?;
+    let writer: Arc<StdMutex<Box<dyn StdWrite + Send>>> = Arc::new(StdMutex::new(writer));
     Ok(TerrariaPtyProcess {
         child,
         reader,
-        input: ProcessInput::Pty(Arc::new(StdMutex::new(writer))),
+        input: ProcessInput::Pty(writer.clone()),
+        writer,
         pid,
     })
 }
 
 #[cfg(windows)]
-async fn pump_terraria_pty(app: AppState, server_dir: String, mut reader: Box<dyn Read + Send>) {
+async fn pump_terraria_pty(
+    app: AppState,
+    server_dir: String,
+    mut reader: Box<dyn Read + Send>,
+    writer: Arc<StdMutex<Box<dyn StdWrite + Send>>>,
+) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     tokio::task::spawn_blocking(move || {
         let mut bytes = [0_u8; 4096];
         loop {
             match reader.read(&mut bytes) {
-                Ok(0) | Err(_) => break,
+                Ok(0) | Err(_) => {
+                    break;
+                }
                 Ok(count) => {
                     if tx.send(bytes[..count].to_vec()).is_err() {
                         break;
@@ -4862,38 +5341,43 @@ async fn pump_terraria_pty(app: AppState, server_dir: String, mut reader: Box<dy
             }
         }
     });
+    // O TerrariaServer limpa a tela e redesenha o menu com sequências de escape.
+    // Um emulador de terminal mínimo aplica essas sequências para que o console
+    // mostre a tela atual (menu de criação, lista de mundos) em vez de apenas
+    // anexar linhas.
+    let mut screen = TermScreen::new(40, 160);
     let mut pending = String::new();
     loop {
         let next = if pending.is_empty() {
             rx.recv().await
         } else {
-            match tokio::time::timeout(Duration::from_millis(120), rx.recv()).await {
+            // Há uma sequência de escape incompleta: espera um pouco por mais
+            // bytes antes de renderizar o que já chegou.
+            match tokio::time::timeout(Duration::from_millis(60), rx.recv()).await {
                 Ok(value) => value,
                 Err(_) => {
-                    let partial = std::mem::take(&mut pending);
                     let mut i = app.0.lock().await;
-                    push_process_line(&mut i, &server_dir, partial);
+                    set_console_lines(&mut i, &server_dir, screen.lines());
                     continue;
                 }
             }
         };
-        let Some(bytes) = next else { break };
+        let Some(bytes) = next else {
+            break;
+        };
         pending.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(index) = pending.find('\n') {
-            let line = pending[..index].trim_end_matches('\r').to_owned();
-            pending.drain(..=index);
-            let mut i = app.0.lock().await;
-            push_process_line(&mut i, &server_dir, line);
+        if contains_dsr_query(pending.as_bytes()) {
+            reply_dsr_query(&writer);
         }
+        pending = screen.feed(&pending);
+        let mut i = app.0.lock().await;
+        set_console_lines(&mut i, &server_dir, screen.lines());
     }
     if !pending.is_empty() {
-        let mut i = app.0.lock().await;
-        push_process_line(
-            &mut i,
-            &server_dir,
-            pending.trim_end_matches('\r').to_owned(),
-        );
+        screen.feed(&pending);
     }
+    let mut i = app.0.lock().await;
+    set_console_lines(&mut i, &server_dir, screen.lines());
 }
 
 #[cfg(windows)]
@@ -4914,9 +5398,13 @@ async fn wait_terraria_pty(
             let _ = child.kill();
         }
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
+            Ok(Some(status)) => {
+                break Ok(status);
+            }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(error) => break Err(error),
+            Err(error) => {
+                break Err(error);
+            }
         }
     })
     .await;
@@ -5033,7 +5521,7 @@ async fn start_parallel(
     }
     let is_terraria = profile.kind == "terraria";
     #[cfg(windows)]
-    if is_terraria && profile.loader != "terraria-vanilla" {
+    if is_terraria {
         if profile.loader == "terraria-vanilla" {
             ensure_terraria_xna(&dir).await.map_err(|error| {
                 err(
@@ -5042,13 +5530,17 @@ async fn start_parallel(
                 )
             })?;
         }
-        prepare_terraria_server_config(&dir, &profile.terraria_world).map_err(|error| {
+        let config_path = (if is_terraria_tmodloader(&profile.kind, &profile.loader) {
+            prepare_tmodloader_config(&dir, &profile.terraria_world)
+        } else {
+            prepare_terraria_server_config(&dir, &profile.terraria_world)
+        })
+        .map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Falha ao preparar a configuração automática do Terraria: {error}"),
             )
         })?;
-        let config_path = dir.join("serverconfig.txt");
         let pty = spawn_terraria_pty(&dir, &launch, &config_path).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -5082,7 +5574,12 @@ async fn start_parallel(
                 format!("Iniciando Terraria em ConPTY com {launch_name}."),
             );
         }
-        tokio::spawn(pump_terraria_pty(app.clone(), target.clone(), pty.reader));
+        tokio::spawn(pump_terraria_pty(
+            app.clone(),
+            target.clone(),
+            pty.reader,
+            pty.writer,
+        ));
         tokio::spawn(wait_terraria_pty(
             app.clone(),
             target.clone(),
@@ -5111,7 +5608,9 @@ async fn start_parallel(
                 command
             }
             Launch::Native(ref native) => Command::new(dir.join(native)),
-            _ => return Err(err(StatusCode::BAD_REQUEST, "Launcher Terraria inválido.")),
+            _ => {
+                return Err(err(StatusCode::BAD_REQUEST, "Launcher Terraria inválido."));
+            }
         }
     } else {
         let mut command = Command::new(&java_path);
@@ -5333,13 +5832,17 @@ async fn start(State(app): State<AppState>) -> ApiResult {
                 )
             })?;
         }
-        prepare_terraria_server_config(&dir, &i.cfg.terraria_world).map_err(|error| {
+        let config_path = (if is_terraria_tmodloader(&i.cfg.kind, &i.cfg.loader) {
+            prepare_tmodloader_config(&dir, &i.cfg.terraria_world)
+        } else {
+            prepare_terraria_server_config(&dir, &i.cfg.terraria_world)
+        })
+        .map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Falha ao preparar a configuração automática do Terraria: {error}"),
             )
         })?;
-        let config_path = dir.join("serverconfig.txt");
         let pty = spawn_terraria_pty(&dir, &launch, &config_path).map_err(|error| {
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -5363,7 +5866,12 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             format!("Iniciando Terraria com ConPTY e {launch_name}"),
             "success",
         );
-        tokio::spawn(pump_terraria_pty(app.clone(), target.clone(), pty.reader));
+        tokio::spawn(pump_terraria_pty(
+            app.clone(),
+            target.clone(),
+            pty.reader,
+            pty.writer,
+        ));
         tokio::spawn(wait_terraria_pty(app.clone(), target, pty.child, rx));
         return Ok(Json(view(&mut i)));
     }
@@ -5380,7 +5888,9 @@ async fn start(State(app): State<AppState>) -> ApiResult {
                 c
             }
             Launch::Native(ref native) => Command::new(dir.join(native)),
-            _ => return Err(err(StatusCode::BAD_REQUEST, "Launcher Terraria inválido.")),
+            _ => {
+                return Err(err(StatusCode::BAD_REQUEST, "Launcher Terraria inválido."));
+            }
         };
         cmd.current_dir(&dir);
     } else {
@@ -5449,7 +5959,7 @@ async fn start(State(app): State<AppState>) -> ApiResult {
             format!(
                 "Iniciando Terraria com console integrado (stdin/stdout/stderr capturados) usando {launch_name}."
             ),
-            "success",
+            "success"
         );
     } else {
         i.push(format!("Iniciando servidor com {launch_name}"), "success");
@@ -5657,7 +6167,9 @@ async fn save_e4all(State(app): State<AppState>, Json(mut cfg): Json<E4allConfig
 
     let written = match write_e4all_toml(&cfg) {
         Ok(p) => p,
-        Err(e) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, e)),
+        Err(e) => {
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, e));
+        }
     };
 
     let mut i = app.0.lock().await;
@@ -5842,7 +6354,9 @@ async fn upnp_available() -> bool {
                         return true;
                     }
                 }
-                Err(_) => return false,
+                Err(_) => {
+                    return false;
+                }
             }
         }
     })
@@ -6077,7 +6591,9 @@ async fn server_files(
         let path = entry.path();
         let metadata = match tokio::fs::symlink_metadata(&path).await {
             Ok(value) => value,
-            Err(_) => continue,
+            Err(_) => {
+                continue;
+            }
         };
         if metadata.file_type().is_symlink() {
             continue;
@@ -6254,7 +6770,9 @@ async fn open_content_folder(
                     base.join("datapacks")
                 }
             }
-            _ => return Err(err(StatusCode::BAD_REQUEST, "Pasta de conteúdo inválida.")),
+            _ => {
+                return Err(err(StatusCode::BAD_REQUEST, "Pasta de conteúdo inválida."));
+            }
         }
     };
     tokio::fs::create_dir_all(&dir).await.map_err(|e| {
@@ -6366,7 +6884,7 @@ struct NextPortRequest {
 
 async fn next_port(Json(req): Json<NextPortRequest>) -> Json<Value> {
     let start = req.current.unwrap_or(25565).clamp(1024, 65000);
-    for port in (start + 1)..=(start + 40) {
+    for port in start + 1..=start + 40 {
         if let Ok(listener) = TcpListener::bind(("0.0.0.0", port)).await {
             drop(listener);
             return Json(json!({ "port": port }));
@@ -6474,7 +6992,10 @@ fn offline_uuid(name: &str) -> String {
 }
 
 fn valid_player_name(name: &str) -> bool {
-    (3..=16).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    (3..=16).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| (c.is_ascii_alphanumeric() || c == '_'))
 }
 
 async fn whitelist_view(base: &Path) -> Result<Value, ApiErr> {
@@ -6706,7 +7227,9 @@ async fn linux_command_available(command: &str) -> bool {
     let check = match command {
         "gearlever" => "command -v gearlever >/dev/null 2>&1",
         "flatpak" => "command -v flatpak >/dev/null 2>&1",
-        _ => return false,
+        _ => {
+            return false;
+        }
     };
     Command::new("sh")
         .args(["-c", check])
@@ -7182,10 +7705,12 @@ async fn delete_server(
             || dir.join("server.properties").is_file()
             || dir.join("eula.txt").is_file();
         if !looks_like_server {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "A pasta configurada não parece ser de um servidor. Exclusão cancelada por segurança.",
-            ));
+            return Err(
+                err(
+                    StatusCode::BAD_REQUEST,
+                    "A pasta configurada não parece ser de um servidor. Exclusão cancelada por segurança."
+                )
+            );
         }
         tokio::fs::remove_dir_all(&dir).await.map_err(|e| {
             err(
@@ -9178,11 +9703,11 @@ async fn install_terraria(
     use_steam: bool,
 ) -> Result<(), ApiErr> {
     if use_steam {
-        let (source, _) = if loader == "terraria-tmodloader" {
+        let (source, _) = (if loader == "terraria-tmodloader" {
             steam_game_dir("1281930", &["tModLoader", "tModLoader"])
         } else {
             steam_game_dir("105600", &["Terraria", "terraria"])
-        }
+        })
         .ok_or_else(|| {
             err(
                 StatusCode::NOT_FOUND,
@@ -9491,7 +10016,7 @@ fn valid_project_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .all(|c| (c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
 }
 
 fn value_id(value: &Value) -> Option<String> {
@@ -10607,10 +11132,10 @@ async fn install_content_tree(
         install_modrinth_content(
             client,
             &dir,
-            &ContentInstallRequest {
+            &(ContentInstallRequest {
                 version_id: version.get("id").and_then(Value::as_str).map(str::to_owned),
                 ..req.clone()
-            },
+            }),
         )
         .await?
     } else {
@@ -10650,10 +11175,10 @@ async fn install_content_tree(
             cf,
             client,
             &dir,
-            &ContentInstallRequest {
+            &(ContentInstallRequest {
                 version_id: file.get("id").and_then(value_id),
                 ..req.clone()
-            },
+            }),
         )
         .await?
     };
@@ -10746,7 +11271,9 @@ async fn content_updates(
         };
         if let Some((version_id, latest_version)) = latest {
             if version_id != item.version_id {
-                updates.push(json!({"key":format!("{}:{}:{}", item.source, item.kind, item.project_id), "project_id":item.project_id, "kind":item.kind, "filename":item.filename, "title":item.title, "source":item.source, "current_version":item.version_number.unwrap_or(item.version_id), "latest_version":latest_version, "version_id":version_id, "dependency":false}));
+                updates.push(
+                    json!({"key":format!("{}:{}:{}", item.source, item.kind, item.project_id), "project_id":item.project_id, "kind":item.kind, "filename":item.filename, "title":item.title, "source":item.source, "current_version":item.version_number.unwrap_or(item.version_id), "latest_version":latest_version, "version_id":version_id, "dependency":false})
+                );
             }
         }
     }
@@ -11295,8 +11822,12 @@ async fn read_zip_json(path: &Path, entry: &str) -> Result<Option<Value>, ApiErr
         let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
         let mut entry = match archive.by_name(&entry) {
             Ok(entry) => entry,
-            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-            Err(e) => return Err(e.to_string()),
+            Err(zip::result::ZipError::FileNotFound) => {
+                return Ok(None);
+            }
+            Err(e) => {
+                return Err(e.to_string());
+            }
         };
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -11332,7 +11863,9 @@ fn extract_zip_blocking(
     for index in 0..archive.len() {
         let mut entry = match archive.by_index(index) {
             Ok(entry) => entry,
-            Err(_) => continue,
+            Err(_) => {
+                continue;
+            }
         };
         if entry.is_dir() {
             continue;
@@ -11605,7 +12138,7 @@ async fn install_modpack_inner(
         )
     })?;
 
-    let outcome = async {
+    let outcome = (async {
         let (plan, cf, pack_file) = if source == "curseforge" {
             let cf = CurseForge::new(client, curseforge_key);
             let pack_file = cf_latest_modpack_file(&cf, project_id, version_id).await?;
@@ -11791,7 +12324,7 @@ async fn install_modpack_inner(
             ));
         }
         Ok((plan.minecraft, plan.loader))
-    }
+    })
     .await;
 
     let _ = tokio::fs::remove_file(&pack_path).await;
@@ -11948,7 +12481,9 @@ async fn backup_items(base: &Path) -> Result<Vec<BackupItem>, ApiErr> {
     })? {
         let metadata = match entry.metadata().await {
             Ok(metadata) if metadata.is_file() => metadata,
-            _ => continue,
+            _ => {
+                continue;
+            }
         };
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.ends_with(".zip") {

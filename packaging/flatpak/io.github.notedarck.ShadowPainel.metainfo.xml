@@ -13,6 +13,9 @@
   <url type="bugtracker">https://github.com/NoteDarck/ShadowPainel/issues</url>
   <launchable type="desktop-id">io.github.notedarck.ShadowPainel.desktop</launchable>
   <releases>
+    <release version="0.11.14" date="2026-12-17">
+      <description>Interpreta as sequências de escape do terminal do Terraria no Windows, limpando e redesenhando o menu de criação e a lista de mundos.</description>
+    </release>
     <release version="0.11.13" date="2026-12-14">
       <description>Corrige o terminal do Terraria vanilla Windows usando pipes integrados em vez de ConPTY.</description>
     </release>
