@@ -423,7 +423,10 @@ jobs:
   publish:
     name: Publicar GitHub Release
     needs: [build, flatpak]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Publica mesmo que algum alvo da matriz falhe/cancele (por exemplo, o
+    # runner macOS arm64 indisponível na fila). São publicados os artefatos
+    # que existirem.
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-22.04
     steps:
       - name: Download packages
